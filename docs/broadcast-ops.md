@@ -26,7 +26,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
 
 ## How the worker behaves
 
-- **One continuous stream.** One ffmpeg encoder holds the YouTube connection for the whole session. Items are fed into it frame by frame, and an idle slate shows between items, so the stream never drops between submissions. Output is 1280×720, H.264 at 2.5 Mbps (`BROADCAST_VIDEO_KBPS`), 2-second keyframes, and a silent AAC audio track.
+- **One continuous stream.** One ffmpeg encoder holds the YouTube connection for the whole session. Items are fed into it frame by frame, and an idle slate shows between items, so the stream never drops between submissions. Output is 1280×720 at 30 fps (`BROADCAST_FPS`), H.264 at 2.5 Mbps (`BROADCAST_VIDEO_KBPS`), 2-second keyframes, and a silent AAC audio track.
 - **What airs:**
   - Text appears on a WrittenBoard card with `@nickname`, auto-sized to fit and wrapped.
   - Images are letterboxed.
@@ -34,10 +34,10 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
   - Text and images stay on screen for `BROADCAST_HOLD_MS` (default 8000).
 - **Admin controls act immediately:**
   - **Revoke / Reject** takes the item off air within about a second, and it stays revoked. It is never marked broadcast.
-  - **Skip** cuts to the slate right away.
+  - **Skip** cuts to the slate right away. The queue entry and (if still approved) the submission are marked `skipped`.
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.
-- **Crash recovery.** When a worker takes over, any item left `playing` is requeued. Failed items retry with backoff and are marked `failed` after `BROADCAST_MAX_ATTEMPTS` (3).
+- **Crash recovery.** When a worker takes over, any item left `playing` is requeued (`recovered_after_worker_crash`), or marked `failed` (`failed_after_worker_crash`) if it has already used `BROADCAST_MAX_ATTEMPTS`. Failed items retry with backoff (30 s, doubling, max 10 min) and are marked `failed` after `BROADCAST_MAX_ATTEMPTS` (3), or immediately if the submission is no longer approved.
 - **Health.** If `PORT` is set, `GET /` returns JSON with `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `stopping`), `leaseHeld`, `onAir` and `stopReason`, plus `obsConnected` and `holdingRestored` (only meaningful in `obs` mode).
 
 The continuous stream and encoder settings above apply to `record` and `rtmp`. `obs` mode has no encoder. See the next section.
@@ -53,8 +53,8 @@ Queue behaviour matches the other modes: Firestore lease, crash recovery, fairne
 | Variable | Default | Notes |
 |----------|---------|-------|
 | `BROADCAST_MODE` | `dry-run` | Set to `obs`. |
-| `OBS_WEBSOCKET_PASSWORD` | none (**required**) | The worker refuses to start without it. It is removed from all logged output. Never commit it. |
-| `OBS_WEBSOCKET_URL` | `ws://127.0.0.1:4455` | Only `127.0.0.1` or `localhost` on port `4455` is accepted. Any other host or port stops the worker at startup. Accepted values are normalized, so the worker always connects to `ws://127.0.0.1:4455`. |
+| `OBS_WEBSOCKET_PASSWORD` | none (**required**) | The worker refuses to start if it is unset or empty. It is redacted from the worker's OBS and ffmpeg log messages. Never commit it. |
+| `OBS_WEBSOCKET_URL` | `ws://127.0.0.1:4455` | Must be a `ws://` or `wss://` URL for host `127.0.0.1` or `localhost` on port `4455` (an omitted port counts as 4455). Any other scheme, host or port stops the worker at startup. Accepted values are normalized, so the worker always connects to plain `ws://127.0.0.1:4455`, even if you wrote `wss://` or `localhost`. |
 | `OBS_SCENE_HOLDING` | `WB Holding` | Scene shown between items, while UGC is paused, and on shutdown. |
 | `OBS_SCENE_CONTENT` | `WB Content` | Scene that shows the current item. |
 | `OBS_SOURCE_HOLDING_BG` | `WB Holding BG` | Must be in the Holding scene. |
@@ -64,7 +64,7 @@ Queue behaviour matches the other modes: Firestore lease, crash recovery, fairne
 | `OBS_SOURCE_VIDEO` | `WB Video` | Must be in the Content scene. |
 | `YOUTUBE_STREAM_KEY`, `BROADCAST_RTMP_URL` | none | Must be **unset or empty**. If either is set, the worker refuses to start, because OBS owns the YouTube connection. |
 
-These shared settings also apply: `BROADCAST_HOLD_MS` (8000), `BROADCAST_POLL_MS` (3000), `BROADCAST_MAX_ATTEMPTS` (3), `BROADCAST_LEASE_TTL_MS` (30000), `BROADCAST_WORK_DIR` (`workers/.work`), `FFMPEG_PATH` (`ffmpeg`), `BROADCAST_FONT_FILE` and `PORT`. `obs` mode does not use `BROADCAST_VIDEO_KBPS` or `BROADCAST_RECORD_FILE`.
+These shared settings also apply: `BROADCAST_HOLD_MS` (8000), `BROADCAST_POLL_MS` (3000), `BROADCAST_MAX_ATTEMPTS` (3), `BROADCAST_LEASE_TTL_MS` (30000), `BROADCAST_WORK_DIR` (`workers/.work`), `FFMPEG_PATH` (`ffmpeg`), `BROADCAST_FONT_FILE` and `PORT`. `obs` mode does not use `BROADCAST_FPS`, `BROADCAST_VIDEO_KBPS` or `BROADCAST_RECORD_FILE`. Empty `OBS_SCENE_*` / `OBS_SOURCE_*` values fall back to the defaults.
 
 ### OBS prerequisites
 
@@ -97,7 +97,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
 Startup order:
 
 1. Load and check config: password present, loopback URL on port 4455, no stream key or RTMP URL.
-2. Check ffmpeg (with drawtext) and the font.
+2. Create `BROADCAST_WORK_DIR`, delete temp files left by an earlier run, and check ffmpeg (with drawtext) and the font.
 3. Take the Firestore lease (`system/broadcast_worker`). If another worker in **any** mode holds it, wait in standby.
 4. Requeue items left `playing` by a crashed worker.
 5. Connect and authenticate to OBS WebSocket.
@@ -119,7 +119,7 @@ Going live is the operator's job: start streaming in OBS yourself. The worker ne
    - video: until OBS reports that the media ended (the `MediaInputPlaybackEnded` event, or a polled media state of ended or stopped), or until the item's duration capped at 15 s, whichever comes first.
 6. It stops the video, hides and blanks the content sources so stale or revoked media cannot reappear, switches back to Holding, confirms it, and deletes the temp files.
 
-**Revoke / Reject, Skip and Pause UGC** abort the item immediately and run step 6. While UGC is paused, the worker re-applies Holding on every poll. Each presentation has its own generation token, so a late "media ended" event from an earlier item cannot complete a later one.
+**Revoke / Reject, Skip, Pause UGC, shutdown and lease loss** abort the item immediately and run step 6. While UGC is paused, the worker re-applies Holding on every poll. Each presentation has its own generation token, so a late "media ended" event from an earlier item cannot complete a later one.
 
 ### `played_obs` completion semantics
 
@@ -144,14 +144,15 @@ If an item completed but Holding could not be confirmed afterwards, the item is 
 |-----------|-------------|--------|
 | Download or ffmpeg preparation fails, an OBS request errors, the Content scene is not confirmed, a video does not reach PLAYING within 10 s, or a video enters `OBS_MEDIA_STATE_ERROR` | `failed`: requeued with backoff (30 s, doubling, max 10 min), then marked `failed` after `BROADCAST_MAX_ATTEMPTS` | Restores Holding. Continues if Holding is confirmed. |
 | Revoke / Reject while on air | `cancelled` (`aborted_not_approved`), never retried | Restores Holding, continues |
-| Skip | `skipped` | Restores Holding, continues |
-| Pause UGC, Ctrl+C / SIGTERM, lease lost | `interrupted`: requeued without using up an attempt | Restores Holding |
-| OBS WebSocket disconnects mid-item | `interrupted` (requeued) | Stops with exit code 1 |
+| Skip | `skipped` (submission also marked `skipped` if still approved) | Restores Holding, continues |
+| Pause UGC, Ctrl+C / SIGTERM, lease lost | `interrupted`: requeued without using up an attempt | Restores Holding. Pause continues on Holding; Ctrl+C / SIGTERM stop with exit code 0; lease lost stops with exit code 1. |
+| OBS WebSocket disconnects mid-item | `interrupted` (requeued without using an attempt) or, if an OBS request or video wait was in flight, `failed` (retried with backoff as above) | Stops with exit code 1 |
+| OBS WebSocket disconnects while idle or paused | No item affected | Stops with exit code 1 on the next poll (`OBS presenter unhealthy: …` or a Holding error) |
 | Holding not confirmed after an item, while paused, or after a loop error | As above for the item | Stops with exit code 1. It never keeps claiming while Holding is unconfirmed. |
 
 There is **no automatic reconnect** to OBS. After a stop, fix OBS and start the worker again. Anything left `playing` is recovered on the next start. Use a process supervisor if you want automatic restarts.
 
-On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switches OBS to Holding, disconnects and releases the lease. If OBS is already gone, it logs `shutdown: Holding not confirmed (…)`.
+On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switches OBS to Holding, disconnects and releases the lease. If OBS is already gone, it logs `shutdown: Holding not confirmed (…)`. A second Ctrl+C exits immediately with code 130, without that cleanup.
 
 ### Troubleshooting
 
@@ -159,7 +160,7 @@ On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switch
 |------------------------|-----|
 | `OBS_WEBSOCKET_PASSWORD is required for obs mode` | Export the password in the same shell. The worker does not read `.env.local`. |
 | `OBS mode must not use YOUTUBE_STREAM_KEY` or `… BROADCAST_RTMP_URL` | Unset those variables. In `obs` mode the stream key belongs in OBS. |
-| `OBS_WEBSOCKET_URL must target 127.0.0.1 or localhost` or `… must use port 4455` | Use `ws://127.0.0.1:4455` and set the OBS WebSocket server to port 4455. Remote OBS is not supported. |
+| `OBS_WEBSOCKET_URL must target 127.0.0.1 or localhost`, `… must use port 4455`, `… must use ws:// or wss://` or `… is not a valid URL` | Use `ws://127.0.0.1:4455` and set the OBS WebSocket server to port 4455. Remote OBS is not supported. |
 | `OBS WebSocket connect/auth failed: …` | Check that OBS is running, the WebSocket server is enabled, and the password is correct. |
 | `OBS scene "…" is missing` | Create the scene, or set `OBS_SCENE_HOLDING` / `OBS_SCENE_CONTENT` to your scene names. |
 | `OBS source "…" missing from scene "…"` | Add the source directly to that scene (not inside a group), or fix the `OBS_SOURCE_*` override. |
@@ -173,7 +174,7 @@ On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switch
 
 Text uses `BROADCAST_FONT_FILE`. The default is Arial on Windows, Arial on macOS, and DejaVu Sans on Linux and in the Docker image.
 
-- For Hindi or other non-Latin scripts, point it at a font that covers them (e.g. Noto Sans Devanagari). ffmpeg's drawtext does not do complex shaping, so conjuncts may render imperfectly.
+- For Hindi or other non-Latin scripts, point it at a font that covers them (e.g. Noto Sans Devanagari; the Docker image ships `fonts-noto-core`). ffmpeg's drawtext does not do complex shaping, so conjuncts may render imperfectly.
 - Emoji are removed from on-air text, because broadcast fonts show them as empty boxes.
 
 ## Running it 24/7
@@ -235,6 +236,6 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - Image and video automated moderation returns fail/hold when no provider is configured, so a human must review.
 - The worker re-checks that a submission is still `approved` when it claims the item, and watches it the whole time it is on air.
 - RTMP mode refuses to start without `YOUTUBE_STREAM_KEY`, a working ffmpeg with drawtext, and a readable font.
-- OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, or when scenes or sources are missing or Holding cannot be confirmed.
-- The stream key is removed from all logged ffmpeg output, and the OBS WebSocket password from all logged worker output.
-- Dry-run, record and obs modes never write a `broadcast` result. Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status.
+- OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not `ws://`/`wss://` on loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, or when scenes or sources are missing or Holding cannot be confirmed.
+- The stream key is removed from logged ffmpeg output, and the OBS WebSocket password from logged OBS and ffmpeg messages.
+- Dry-run, record and obs modes never write a `broadcast` result. Dry-run writes `played_dry_run` (submission status `broadcast_dry_run`). Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status (only `lastBroadcastResult`).
