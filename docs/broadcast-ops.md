@@ -1,6 +1,6 @@
 # Broadcast operator workflow
 
-WrittenBoard airs moderated queue items with the broadcast worker (`workers/broadcast-worker.ts`). You can also use OBS as a human-operated layer on top of YouTube Live.
+WrittenBoard airs moderated queue items with the broadcast worker (`workers/broadcast-worker.ts`). The worker can encode the stream itself (`record` / `rtmp`), or drive scenes in a local OBS Studio over OBS WebSocket (`obs`). You can also run OBS fully by hand with the worker stopped (manual OBS, below).
 
 ## Modes
 
@@ -9,9 +9,20 @@ WrittenBoard airs moderated queue items with the broadcast worker (`workers/broa
 | `dry-run` (default) | `BROADCAST_MODE=dry-run npm run worker:dev` | Full queue logic, no ffmpeg. Marks items `played_dry_run` / `broadcast_dry_run`. Never claims YouTube playback. |
 | `record` | `BROADCAST_MODE=record npm run worker:dev` | Renders the real stream into `workers/.work/record-*.flv` (or `BROADCAST_RECORD_FILE`). Use it to check what viewers will see. Submissions are not marked broadcast. |
 | `rtmp` | `BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=… npm run worker:dev` | Streams continuously to YouTube Live. Marks items `broadcast` only after they finish on air. |
-| OBS (manual) | YouTube Studio + OBS | The operator owns the stream. Keep the worker in `dry-run` or stopped. |
+| `obs` | `BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD=… npm run worker:dev` | Switches scenes and sources in OBS Studio on the same machine. OBS owns the YouTube connection. Completed items get the queue result `played_obs`. They are **never** marked `broadcast`. See [OBS mode](#obs-mode-broadcast_modeobs). |
+| Manual OBS (not a worker mode) | YouTube Studio + OBS | A person runs OBS by hand. Keep the worker stopped or in `dry-run`. See the [manual OBS checklist](#manual-obs-checklist-worker-not-driving-obs). |
 
-`record` and `rtmp` need **ffmpeg 5.1 or newer, built with the drawtext filter** (standard Windows/macOS/Linux builds include it). Set `FFMPEG_PATH` if ffmpeg is not on `PATH`.
+`BROADCAST_MODE` defaults to `dry-run`. Any value other than `dry-run`, `record`, `rtmp` or `obs` stops the worker at startup.
+
+`record`, `rtmp` and `obs` need **ffmpeg 5.1 or newer, built with the drawtext filter** (standard Windows/macOS/Linux builds include it), plus a readable font (`BROADCAST_FONT_FILE`). The worker checks both at startup. Set `FFMPEG_PATH` if ffmpeg is not on `PATH`. In `obs` mode, ffmpeg prepares local files for OBS. It does not stream.
+
+The worker reads its settings from the process environment only. It does **not** load `.env.local`, so export variables in the shell or container that runs it. It also needs Firebase Admin access to Firestore and Storage (Application Default Credentials or the `FIREBASE_*` variables in `.env.example`).
+
+On Windows PowerShell, set variables before the command instead of inline:
+
+```powershell
+$env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run worker:dev
+```
 
 ## How the worker behaves
 
@@ -27,7 +38,136 @@ WrittenBoard airs moderated queue items with the broadcast worker (`workers/broa
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.
 - **Crash recovery.** When a worker takes over, any item left `playing` is requeued. Failed items retry with backoff and are marked `failed` after `BROADCAST_MAX_ATTEMPTS` (3).
-- **Health.** If `PORT` is set, `GET /` returns JSON with `phase`, `leaseHeld`, `encoderUp` and `onAir`.
+- **Health.** If `PORT` is set, `GET /` returns JSON with `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `stopping`), `leaseHeld`, `onAir` and `stopReason`, plus `obsConnected` and `holdingRestored` (only meaningful in `obs` mode).
+
+The continuous stream and encoder settings above apply to `record` and `rtmp`. `obs` mode has no encoder. See the next section.
+
+## OBS mode (`BROADCAST_MODE=obs`)
+
+In `obs` mode the worker does not stream. OBS Studio, running on the same machine, owns the YouTube connection, and you set the stream key in OBS itself. The worker connects to OBS over **OBS WebSocket v5** (built into OBS Studio 28 and newer). For each approved queue item it shows the item on a Content scene, then returns to a Holding scene.
+
+Queue behaviour matches the other modes: Firestore lease, crash recovery, fairness rotation, claim fencing, and immediate Revoke / Reject, Skip and Pause UGC.
+
+### Environment variables
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `BROADCAST_MODE` | `dry-run` | Set to `obs`. |
+| `OBS_WEBSOCKET_PASSWORD` | none (**required**) | The worker refuses to start without it. It is removed from all logged output. Never commit it. |
+| `OBS_WEBSOCKET_URL` | `ws://127.0.0.1:4455` | Only `127.0.0.1` or `localhost` on port `4455` is accepted. Any other host or port stops the worker at startup. Accepted values are normalized, so the worker always connects to `ws://127.0.0.1:4455`. |
+| `OBS_SCENE_HOLDING` | `WB Holding` | Scene shown between items, while UGC is paused, and on shutdown. |
+| `OBS_SCENE_CONTENT` | `WB Content` | Scene that shows the current item. |
+| `OBS_SOURCE_HOLDING_BG` | `WB Holding BG` | Must be in the Holding scene. |
+| `OBS_SOURCE_CONTENT_BG` | `WB Content BG` | Must be in the Content scene. |
+| `OBS_SOURCE_TEXT` | `WB Text` | Must be in the Content scene. |
+| `OBS_SOURCE_IMAGE` | `WB Image` | Must be in the Content scene. |
+| `OBS_SOURCE_VIDEO` | `WB Video` | Must be in the Content scene. |
+| `YOUTUBE_STREAM_KEY`, `BROADCAST_RTMP_URL` | none | Must be **unset or empty**. If either is set, the worker refuses to start, because OBS owns the YouTube connection. |
+
+These shared settings also apply: `BROADCAST_HOLD_MS` (8000), `BROADCAST_POLL_MS` (3000), `BROADCAST_MAX_ATTEMPTS` (3), `BROADCAST_LEASE_TTL_MS` (30000), `BROADCAST_WORK_DIR` (`workers/.work`), `FFMPEG_PATH` (`ffmpeg`), `BROADCAST_FONT_FILE` and `PORT`. `obs` mode does not use `BROADCAST_VIDEO_KBPS` or `BROADCAST_RECORD_FILE`.
+
+### OBS prerequisites
+
+The worker does **not** create scenes or sources. Create them in OBS before starting, using the names above or your overrides. Names are case-sensitive. Put each source directly in its scene, not inside a group or nested scene, because the worker looks sources up in the scene's own item list.
+
+| Scene | Source | Source type | What the worker does with it |
+|-------|--------|-------------|------------------------------|
+| `WB Holding` | `WB Holding BG` | Any, for example an image with a "submissions open" slate | Makes it visible, then switches the program scene to Holding. |
+| `WB Content` | `WB Content BG` | Any (backdrop) | Keeps it visible behind the item. |
+| `WB Content` | `WB Text` | **Image** source | Points it at a 1280×720 PNG text card that the worker renders (WrittenBoard header, text, `@nickname`). It must be an Image source, not a Text source. |
+| `WB Content` | `WB Image` | **Image** source | Points it at a 1280×720 letterboxed PNG of the submission. |
+| `WB Content` | `WB Video` | **Media Source** (local file) | Points it at a local H.264 MP4 cut to 15 s with no audio, mutes the input, and plays it once without looping. |
+
+In OBS, open **Tools → WebSocket Server Settings**. Enable the WebSocket server on port **4455**, enable authentication, and copy the password into `OBS_WEBSOCKET_PASSWORD`.
+
+The worker writes media files into `BROADCAST_WORK_DIR` and gives OBS local file paths, never Storage URLs. OBS and the worker must therefore run on the same machine, and OBS must be able to read that directory. Start the worker with `npm run worker:dev` on that machine. The Docker and 24/7 hosting instructions below are written for `rtmp` mode.
+
+### Starting
+
+```bash
+# bash / macOS / Linux
+BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD='<password>' npm run worker:dev
+```
+
+```powershell
+# Windows PowerShell
+$env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run worker:dev
+```
+
+Startup order:
+
+1. Load and check config: password present, loopback URL on port 4455, no stream key or RTMP URL.
+2. Check ffmpeg (with drawtext) and the font.
+3. Take the Firestore lease (`system/broadcast_worker`). If another worker in **any** mode holds it, wait in standby.
+4. Requeue items left `playing` by a crashed worker.
+5. Connect and authenticate to OBS WebSocket.
+6. Check that both scenes exist and that every required source is in its scene.
+7. Mute `WB Video`, clear the content sources, switch to Holding, and confirm that OBS reports Holding as the program scene.
+
+If step 5, 6 or 7 fails, the worker logs `OBS startup failed (fail closed): …`, releases the lease and exits with code 1. It claims no items.
+
+Going live is the operator's job: start streaming in OBS yourself. The worker never starts or stops the OBS stream.
+
+### How an item airs
+
+1. The worker claims the next approved item. As in the other modes, it watches the queue entry, the submission and `system/settings` while the item is on air.
+2. It prepares a local file. Text is rendered to a PNG card. Images are downloaded from Storage, then scaled and letterboxed to a PNG. Videos are downloaded, then transcoded to H.264 MP4, capped at 15 s, with audio removed.
+3. It hides the text, image and video sources, loads the file into the matching source and shows it. For video, it restarts playback and waits up to 10 s for OBS to report `OBS_MEDIA_STATE_PLAYING`.
+4. It switches the program scene to Content and confirms that OBS reports Content as the program scene.
+5. It holds the item on screen:
+   - text and image: for `BROADCAST_HOLD_MS`
+   - video: until OBS reports that the media ended (the `MediaInputPlaybackEnded` event, or a polled media state of ended or stopped), or until the item's duration capped at 15 s, whichever comes first.
+6. It stops the video, hides and blanks the content sources so stale or revoked media cannot reappear, switches back to Holding, confirms it, and deletes the temp files.
+
+**Revoke / Reject, Skip and Pause UGC** abort the item immediately and run step 6. While UGC is paused, the worker re-applies Holding on every poll. Each presentation has its own generation token, so a late "media ended" event from an earlier item cannot complete a later one.
+
+### `played_obs` completion semantics
+
+An item counts as completed only when **all** of these are true:
+
+- OBS confirmed the Content program scene, and the hold or video playback finished without an abort or error.
+- The OBS connection is still up and startup verification is still valid.
+- This worker still owns the claim: the queue entry is `playing` with the same claim id.
+
+The worker then writes:
+
+- Queue entry: `status: played`, `result: played_obs`.
+- Submission, only if it is still `approved`: `lastBroadcastResult: played_obs`. Its `status` is **not** changed, so it stays `approved`.
+
+`played_obs` means OBS accepted and showed the item locally. It does not prove that YouTube viewers saw it, because the worker cannot tell whether OBS is streaming. `obs` mode never writes `status: broadcast` or `result: broadcast`. Only `rtmp` mode does.
+
+If an item completed but Holding could not be confirmed afterwards, the item is still recorded as `played_obs`, and then the worker stops (see below).
+
+### Failures and retries
+
+| Situation | Item result | Worker |
+|-----------|-------------|--------|
+| Download or ffmpeg preparation fails, an OBS request errors, the Content scene is not confirmed, a video does not reach PLAYING within 10 s, or a video enters `OBS_MEDIA_STATE_ERROR` | `failed`: requeued with backoff (30 s, doubling, max 10 min), then marked `failed` after `BROADCAST_MAX_ATTEMPTS` | Restores Holding. Continues if Holding is confirmed. |
+| Revoke / Reject while on air | `cancelled` (`aborted_not_approved`), never retried | Restores Holding, continues |
+| Skip | `skipped` | Restores Holding, continues |
+| Pause UGC, Ctrl+C / SIGTERM, lease lost | `interrupted`: requeued without using up an attempt | Restores Holding |
+| OBS WebSocket disconnects mid-item | `interrupted` (requeued) | Stops with exit code 1 |
+| Holding not confirmed after an item, while paused, or after a loop error | As above for the item | Stops with exit code 1. It never keeps claiming while Holding is unconfirmed. |
+
+There is **no automatic reconnect** to OBS. After a stop, fix OBS and start the worker again. Anything left `playing` is recovered on the next start. Use a process supervisor if you want automatic restarts.
+
+On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switches OBS to Holding, disconnects and releases the lease. If OBS is already gone, it logs `shutdown: Holding not confirmed (…)`.
+
+### Troubleshooting
+
+| Log message or symptom | Fix |
+|------------------------|-----|
+| `OBS_WEBSOCKET_PASSWORD is required for obs mode` | Export the password in the same shell. The worker does not read `.env.local`. |
+| `OBS mode must not use YOUTUBE_STREAM_KEY` or `… BROADCAST_RTMP_URL` | Unset those variables. In `obs` mode the stream key belongs in OBS. |
+| `OBS_WEBSOCKET_URL must target 127.0.0.1 or localhost` or `… must use port 4455` | Use `ws://127.0.0.1:4455` and set the OBS WebSocket server to port 4455. Remote OBS is not supported. |
+| `OBS WebSocket connect/auth failed: …` | Check that OBS is running, the WebSocket server is enabled, and the password is correct. |
+| `OBS scene "…" is missing` | Create the scene, or set `OBS_SCENE_HOLDING` / `OBS_SCENE_CONTENT` to your scene names. |
+| `OBS source "…" missing from scene "…"` | Add the source directly to that scene (not inside a group), or fix the `OBS_SOURCE_*` override. |
+| `Holding scene not confirmed` or `Content scene not confirmed` | Something else changed the program scene. Make sure no plugin, hotkey or person is switching scenes while the worker runs. |
+| `OBS media input did not reach OBS_MEDIA_STATE_PLAYING in time`, or a media `STATE_ERROR` | Make sure `WB Video` is a Media Source using a local file and that OBS can read `BROADCAST_WORK_DIR`. |
+| Text or image items show nothing | `WB Text` and `WB Image` must be Image sources. A Text source will not display the PNG. |
+| `standby: another worker (…) is active` | Another worker, possibly in a different mode, holds the lease. Stop it, or wait about `BROADCAST_LEASE_TTL_MS` after it dies. |
+| `ffmpeg not found …`, `… lacks the drawtext filter …` or `Font not found …` | `obs` mode needs ffmpeg and a font too. Set `FFMPEG_PATH` or `BROADCAST_FONT_FILE`. |
 
 ### Fonts and languages
 
@@ -71,7 +211,18 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 5. Run **`rtmp` mode** and confirm in the YouTube Studio preview that the slate and items appear. Then make the event public.
 6. Set `NEXT_PUBLIC_YOUTUBE_LIVE_ID` (and optionally the channel URL) so the landing page embeds the stream.
 
-## OBS hybrid checklist
+## OBS mode checklist
+
+- [ ] OBS Studio 28+ on the worker machine, streaming to the WrittenBoard YouTube channel with the stream key set in OBS
+- [ ] WebSocket server enabled on port 4455 with authentication, and the password exported as `OBS_WEBSOCKET_PASSWORD`
+- [ ] `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` unset in the worker's environment
+- [ ] Scenes `WB Holding` and `WB Content` and the five `WB …` sources created (Image sources for text and image, a Media Source for video)
+- [ ] Worker starts, logs `OBS presenter ready`, and OBS shows Holding
+- [ ] Text, image and video items air on Content and return to Holding, and the queue shows `played_obs`
+- [ ] Revoke, Skip and Pause UGC return OBS to Holding immediately
+- [ ] No `rtmp` worker is pushing to the same stream key
+
+## Manual OBS checklist (worker not driving OBS)
 
 - [ ] OBS installed and linked to the WrittenBoard YouTube channel
 - [ ] Scene: slate / "submissions open" while UGC is paused
@@ -84,5 +235,6 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - Image and video automated moderation returns fail/hold when no provider is configured, so a human must review.
 - The worker re-checks that a submission is still `approved` when it claims the item, and watches it the whole time it is on air.
 - RTMP mode refuses to start without `YOUTUBE_STREAM_KEY`, a working ffmpeg with drawtext, and a readable font.
-- The stream key is removed from all logged ffmpeg output.
-- Dry-run and record modes never write a `broadcast` result.
+- OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, or when scenes or sources are missing or Holding cannot be confirmed.
+- The stream key is removed from all logged ffmpeg output, and the OBS WebSocket password from all logged worker output.
+- Dry-run, record and obs modes never write a `broadcast` result. Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status.

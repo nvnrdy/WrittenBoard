@@ -6,7 +6,7 @@ Firebase-native Next.js app for moderated community submissions and livestream q
 - Next.js 15 App Router + TypeScript + Tailwind
 - Firebase Auth (Google + email/password), Firestore, Storage
 - Firebase Admin SDK on the server only
-- Broadcast worker (`workers/broadcast-worker.ts`) with `dry-run` and `rtmp` modes
+- Broadcast worker (`workers/broadcast-worker.ts`) with `dry-run`, `record`, `rtmp` and `obs` modes
 
 ## Local setup
 1. Create a **separate staging** Firebase project. Enable Auth, Firestore, Storage.
@@ -36,9 +36,16 @@ BROADCAST_MODE=record npm run worker:dev
 
 # Continuous YouTube Live stream (ffmpeg >= 5.1 on PATH or FFMPEG_PATH)
 BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=... npm run worker:dev
+
+# Drive a local OBS Studio over WebSocket (ws://127.0.0.1:4455); OBS owns the YouTube stream
+BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD=... npm run worker:dev
 ```
 
-One worker streams at a time (Firestore lease, others wait as standby). Revoke, Skip and Pause take effect on air immediately, and only `rtmp` mode marks items `broadcast`. For 24/7 hosting use `workers/Dockerfile`. See [docs/broadcast-ops.md](docs/broadcast-ops.md).
+The default mode is `dry-run`. The worker reads the process environment only (not `.env.local`). `record`, `rtmp` and `obs` need ffmpeg with drawtext.
+
+`obs` mode needs OBS Studio 28+ on the same machine, with the WebSocket server on port 4455 with authentication, and the `WB Holding` / `WB Content` scenes and `WB …` sources already created. `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` must be unset. Completed items are recorded as `played_obs`, not `broadcast`. The worker stops (exit code 1) if OBS disconnects or it cannot confirm the Holding scene.
+
+One worker runs at a time (Firestore lease, others wait as standby). Revoke, Skip and Pause take effect on air immediately, and only `rtmp` mode marks items `broadcast`. For 24/7 `rtmp` hosting use `workers/Dockerfile`. See [docs/broadcast-ops.md](docs/broadcast-ops.md) for the OBS scene contract, variables, completion semantics and troubleshooting.
 
 ## Media cleanup
 - Admin button or `POST /api/cleanup/media` with staff auth
@@ -67,7 +74,7 @@ npm run test:e2e
 - [ ] Signed upload + moderator preview verified with real Storage
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
-- [ ] OBS or RTMP path followed per `docs/broadcast-ops.md`
+- [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`
 - [ ] Cleanup cron scheduled and verified (`docs/cleanup-and-trust.md`)
 - [ ] Custom domain DNS no longer points to `127.0.0.1` locally; Auth authorized domains updated
 - [ ] Budget alerts, App Check, backups, and legal counsel review before public launch
