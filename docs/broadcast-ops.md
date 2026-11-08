@@ -34,6 +34,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
   - Text and images stay on screen for `BROADCAST_HOLD_MS` (default 8000).
 - **Admin controls act immediately:**
   - **Revoke / Reject** takes the item off air within about a second, and it stays revoked. It is never marked broadcast. Revoke cancels a `queued` or `playing` queue entry (`result: revoked`); the worker's later finish write is fenced by the claim and changes nothing, and a claim always re-checks that the submission is still `approved`.
+  - **Reports** do not change the queue. Resolving or dismissing a report in the ops console records an audit entry only. To take content off air, use Revoke.
   - **Skip** cuts to the slate right away. The queue entry and (if still approved) the submission are marked `skipped`.
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.

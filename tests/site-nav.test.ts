@@ -16,6 +16,7 @@ describe('shared site navigation', () => {
     expect(nav).toContain('Open menu')
     expect(nav).toContain('Home')
     expect(nav).toContain('Submit Content')
+    expect(nav).toContain('href="/report"')
     expect(nav).toContain('Profile')
   })
 
@@ -30,13 +31,15 @@ describe('shared site navigation', () => {
     expect(css).toContain('.sn-desktop { display: none !important; }')
   })
 
-  it('signed-in mobile menu lists Home, Submit, Profile, and Sign Out', () => {
+  it('signed-in mobile menu lists Home, Submit, Report, Profile, and Sign Out', () => {
     const nav = read('components/nav/SiteNav.tsx')
     const panelStart = nav.indexOf('aria-label="Site menu"')
     expect(panelStart).toBeGreaterThan(-1)
     const panel = nav.slice(panelStart, nav.indexOf('</div>', panelStart) + 6)
     expect(panel).toContain('href="/"')
     expect(panel).toContain('Submit Content')
+    expect(panel).toContain('href="/report"')
+    expect(panel).toContain('>Report<')
     expect(panel).toContain('href="/profile"')
     expect(panel).toContain('Sign Out')
     expect(panel).not.toContain('Sign In')

@@ -5,6 +5,8 @@ import { db } from '@/lib/firebase/admin'
 import { serializeForClient } from '@/lib/serialize'
 import { REVOCABLE_STATUSES } from '@/lib/moderation/revoke'
 import { loadAdminQueue } from '@/lib/moderation/admin-queue'
+import { loadOpenReports } from '@/lib/reports/open-reports'
+import type { OpenReport } from '@/lib/reports/types'
 import AdminClient from './client'
 
 export const dynamic = 'force-dynamic'
@@ -17,11 +19,20 @@ export default async function AdminPage() {
   // The queue view loads playing entries separately from queued ones, so whatever is
   // on air is always listed with Revoke, whatever its age. Its query failures are
   // reported in the UI instead of failing the page.
-  const [pendingSnap, queueView, reportsSnap] = await Promise.all([
+  const [pendingSnap, queueView] = await Promise.all([
     db.collection('submissions').where('status', '==', 'pending_moderation').orderBy('createdAt', 'asc').limit(50).get(),
     loadAdminQueue(db),
-    db.collection('reports').where('status', '==', 'open').orderBy('createdAt', 'asc').limit(50).get(),
   ])
+
+  // Open reports need the reports (status ASC, createdAt ASC) index. A failure here
+  // must not take down review, revoke, or the queue.
+  let reports: OpenReport[] = []
+  let reportsError: string | null = null
+  try {
+    reports = await loadOpenReports(db, 50)
+  } catch {
+    reportsError = 'Could not load open reports. The reports status and createdAt index may be missing.'
+  }
 
   // Approved / previously aired items that can be revoked. Needs the
   // submissions(status ASC, updatedAt DESC) index; if it is missing or the query fails,
@@ -46,7 +57,8 @@ export default async function AdminPage() {
       pending={pendingSnap.docs.map((d) => serializeForClient({ id: d.id, ...d.data() }))}
       queue={queueView.queue}
       queueError={queueView.queueError}
-      reports={reportsSnap.docs.map((d) => serializeForClient({ id: d.id, ...d.data() }))}
+      reports={reports}
+      reportsError={reportsError}
       revocable={revocable}
       revocableError={revocableError}
     />
