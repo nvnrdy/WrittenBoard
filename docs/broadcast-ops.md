@@ -281,6 +281,12 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - [ ] Operator watches the `/admin` broadcast queue (the on-air item is listed first as *On air now* with Revoke) and emergency controls
 - [ ] Worker stopped or in `dry-run`, so it cannot push to the same stream key
 
+## Local end-to-end validation
+
+`scripts/emulator-e2e-lifecycle.ps1` checks the visitor → submission → approval → dry-run playback → report → revoke path on local emulators. Run `npm run build` first. The wrapper forces `demo-writtenboard`, loopback Auth/Firestore/Storage, and `BROADCAST_MODE=dry-run`. It does not load `.env.local`, deploy, start the worker, spawn ffmpeg, or connect to OBS or YouTube. `next start` runs in production mode, so a plain HTTP cookie or session origin is rejected; API mutations use bearer tokens, and the browser receives Auth emulator session cookies.
+
+RTMP outage, backpressure, reconnect, stale claims, and shutdown use an in-memory frame sink. A failed sink cannot be stored as `broadcast`. OBS Holding failure uses an in-memory presenter and cannot be stored as `played_obs`. The same command also runs `scripts/emulator-lifecycle-test.ts` and `scripts/emulator-security-rules.ts`. It then opens the report form and ops console in a headless browser and stops that server before exiting. `broadcast` in this harness means local frame acceptance by the fake sink, not a viewer receipt. The process-level encoder and OBS websocket cases remain in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
+
 ## Fail-closed notes
 
 - Image and video automated moderation returns fail/hold when no provider is configured, so a human must review.
