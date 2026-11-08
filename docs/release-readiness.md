@@ -1,12 +1,12 @@
 # WrittenBoard release readiness
 
-Mission 008 assessment of the integrated tree. Parent commit `92274106ce6c0ba12683190fb78b24ee3fbf80c6` on `conductor/task/20261108-041656-r2-008`. This file is preparation only. It does not deploy, push, schedule a job, start OBS, or start a stream.
+Mission 008 assessment of the integrated tree at `29155392224c04c943f88a0e7831196b36c3823b` (implementation `c906145208ee48d63141ea1badaf1ebdad634fb1`). This file is preparation only. It does not deploy, push, schedule a job, start OBS, or start a stream.
 
 ## Provisional recommendation
 
 **NO-GO** for production deploy, public launch, and any livestream.
 
-This is a provisional engineering assessment. It remains subject to the independent Claude review. This repository does not assign that review and does not mark it complete. The coordinator assigns Claude a read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor.
+This is a provisional engineering assessment. It remains subject to the independent Claude review. This repository does not assign that review and does not mark it complete. The coordinator assigns Claude a read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor. Task 009 completed that read-only pass on `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. The independent verdict stays pending until Claude rechecks the documentation corrections in this file.
 
 No safety-critical code defect was bypassed to finish this mission. The NO-GO stands because the release gates in [Release blockers](#release-blockers) are still open.
 
@@ -23,7 +23,7 @@ Worker `report.json` files from Missions 005–007 are not stored in this worktr
 | 005 Firebase security | Integrated. Client Firestore writes stay denied. Storage client access stays denied. Signed uploads pin content type and exact length. Finalization checks path, size, and signature. `storage.cors.json` added. App Check policy is `off` / `monitor` / `enforce`. Emulator rules harness added. | `4cb464d594839f6fcf729912c4a1bf6ff14d5721` | `b8954977fe1a206515d69b88ab79b8cac7bad741` |
 | 006 Production safeguards | Integrated. `GET /api/health`, `npm run ops:preflight`, cleanup and worker confirm gates, paused dry-run scheduler example, `.firebaserc` default `demo-writtenboard`. No production call. | `02fe8b22c0f6bcab8146fe59f6c1c178b35b33ef` | `b18f5882a58a3b5670379e32bd4b8a75d4a5006b` |
 | 007 End-to-end validation | Integrated. `scripts/emulator-e2e-lifecycle.ps1` covers visitor → submission → moderation → dry-run playback → report → revoke, plus in-memory RTMP and OBS failures, the lifecycle script, and the rules script. | `e14b14bd2ee6a8c90f1a7391ebd66919afa63af0` | `92274106ce6c0ba12683190fb78b24ee3fbf80c6` |
-| 008 Release preparation | Done in this uncommitted change. Documentation, empty-secret example env, owner-script guards, and this assessment. The conductor commits. | not committed | not merged |
+| 008 Release preparation | Integrated. Documentation, empty-secret example env, owner-script guards, and this assessment. | `c906145208ee48d63141ea1badaf1ebdad634fb1` | `29155392224c04c943f88a0e7831196b36c3823b` |
 
 ## Environment
 
@@ -157,7 +157,7 @@ Command results for this run:
 
 These block a production GO. They are not instructions to close them from this workspace.
 
-1. Independent Claude review has not been done.
+1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. The independent verdict stays pending until Claude rechecks these documentation corrections. Confirmed medium findings from that pass remain open: canonical copy without a generation match (`app/api/submissions/route.ts`), a worker watch error that only logs (`workers/broadcast/player.ts`), and upload quota charged before signing (`app/api/uploads/prepare/route.ts`).
 2. Node 22 CI has not been run on this release change.
 3. No staging project received rules, indexes, Storage rules, or CORS. The local prepare route returned HTTP 500 `Could not prepare upload` instead of a signed URL, so a browser PUT was not verified.
 4. Real OBS and real RTMP were not validated. Local `broadcast` evidence is stdin acceptance or an in-memory sink.
@@ -167,7 +167,7 @@ These block a production GO. They are not instructions to close them from this w
 
 ## Claude review handoff
 
-Review the integrated range `b45d8bf69efe9e223ddbd664b68d325523e25406`..`92274106ce6c0ba12683190fb78b24ee3fbf80c6` plus the uncommitted Mission 008 files. Read-only. Do not deploy, push, or start OBS, a worker, or a stream.
+Task 009 reviewed the integrated range `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b`. That range includes Mission 001 `1070beed36bb39c7ae1ed50980cc1e9034be8b9c` and Mission 008 `c906145208ee48d63141ea1badaf1ebdad634fb1` (merge `29155392224c04c943f88a0e7831196b36c3823b`). The previous boundary `b45d8bf69efe9e223ddbd664b68d325523e25406`..`92274106ce6c0ba12683190fb78b24ee3fbf80c6` left both of those commits out. Recheck of the documentation corrections is still pending. Read-only. Do not deploy, push, or start OBS, a worker, or a stream.
 
 | Area | Where to look |
 | --- | --- |
