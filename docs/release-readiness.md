@@ -1,12 +1,12 @@
 # WrittenBoard release readiness
 
-Release assessment for the integrated product tree at `29155392224c04c943f88a0e7831196b36c3823b` (Mission 008 implementation `c906145208ee48d63141ea1badaf1ebdad634fb1`). Documentation reconciliation is `1c4ce6758027da4eeaf1d50849326171a58fda38`, merged at `11582ced79a32b9dfde313c14f284bb90b75c37f`. This file is preparation only. It does not deploy, push, schedule a job, start OBS, or start a stream.
+Release assessment for the integrated product tree at `29155392224c04c943f88a0e7831196b36c3823b` (Mission 008 implementation `c906145208ee48d63141ea1badaf1ebdad634fb1`). Documentation reconciliation is `1c4ce6758027da4eeaf1d50849326171a58fda38`, merged at `11582ced79a32b9dfde313c14f284bb90b75c37f`. Task 015 validated merged HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de` (task 013 implementation `1e05d902c742654fe22a4d945615ef6670a29a8a`). This file is preparation only. It does not deploy, push, schedule a job, start OBS, or start a stream.
 
 ## Provisional recommendation
 
 **NO-GO** for production deploy, public launch, and any livestream.
 
-This is a provisional engineering assessment. This repository does not assign that review. The coordinator assigned the read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor. Task 009 reviewed `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. That acceptance is not a production release. Task 013 fixes the three confirmed medium findings from task 009: canonical copy is pinned to the validated Storage generation, a revocation watch error aborts playback, and a signing failure releases the upload prepare quota. Task 012 changed `tests/release-readiness.test.ts` after the task 011 recheck, and this record changes again with those fixes, so the tree needs another independent recheck.
+This is a provisional engineering assessment. This repository does not assign that review. The coordinator assigned the read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor. Task 009 reviewed `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. That acceptance is not a production release. Task 013 fixes the three confirmed medium findings from task 009: canonical copy is pinned to the validated Storage generation, a revocation watch error aborts playback, and a signing failure releases the upload prepare quota. Task 012 changed `tests/release-readiness.test.ts` after the task 011 recheck, and task 013 changed product code, so that tree needed another independent recheck. Task 014 performed that read-only recheck of HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de` and accepted the code. Task 015 reran the local gates on that HEAD. This documentation update does not change product code or test assertions. A later product or test edit needs another independent recheck.
 
 No safety-critical code defect was bypassed. The NO-GO stands because the release gates in [Release blockers](#release-blockers) are still open.
 
@@ -25,6 +25,8 @@ Worker `report.json` files from Missions 005–007 are not stored in this worktr
 | 007 End-to-end validation | Integrated. `scripts/emulator-e2e-lifecycle.ps1` covers visitor → submission → moderation → dry-run playback → report → revoke, plus in-memory RTMP and OBS failures, the lifecycle script, and the rules script. | `e14b14bd2ee6a8c90f1a7391ebd66919afa63af0` | `92274106ce6c0ba12683190fb78b24ee3fbf80c6` |
 | 008 Release preparation | Integrated. Documentation, empty-secret example env, owner-script guards, and this assessment. | `c906145208ee48d63141ea1badaf1ebdad634fb1` | `29155392224c04c943f88a0e7831196b36c3823b` |
 
+Task 012 validation is `0d383978dc447a83ffc57c559f486c6495041cdd`, merge `6132c5073bdfc334b965cd60f6b1db4309e2a50b`. Task 013 medium-fix implementation is `1e05d902c742654fe22a4d945615ef6670a29a8a`, merge `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Those two commits sit on top of the eight mission merges. They are not a new mission.
+
 Task 010 reconciled this record after task 009. Implementation `1c4ce6758027da4eeaf1d50849326171a58fda38`, merge `11582ced79a32b9dfde313c14f284bb90b75c37f`. That commit changes only this file and `tests/release-readiness.test.ts`. Product code at `29155392224c04c943f88a0e7831196b36c3823b` is unchanged by it. Task 012 validation ran at that merge.
 
 ## Environment
@@ -32,7 +34,7 @@ Task 010 reconciled this record after task 009. Implementation `1c4ce6758027da4e
 - App: Next.js 15, TypeScript, Tailwind. Firebase Admin stays on the server.
 - Copy `.env.example` to `.env.local` for local app development. Every secret in the example stays empty. This mission did not read `.env.local` (it is not in the task folder).
 - The worker (`npm run worker:dev`) reads the process environment only. It does not load `.env.local`.
-- CI installs Node 22 (`.github/workflows/ci.yml`). Mission 008 validation ran Node v24.22.1 and npm 11.19.0. Task 012 invoked `npm.cmd`, which uses `C:\Program Files\nodejs\node.exe` Node v24.21.0 and npm 11.19.0. PATH also has Node v24.22.1, and that binary did not run these `npm.cmd` commands. Node 22 is not installed, so the CI Node 22 gate stays open.
+- CI installs Node 22 (`.github/workflows/ci.yml`). Mission 008 validation ran Node v24.22.1 and npm 11.19.0. Task 012 and task 015 invoked `npm.cmd`, which uses `C:\Program Files\nodejs\node.exe` Node v24.21.0 and npm 11.19.0. PATH also has Node v24.22.1, and that binary did not run these `npm.cmd` commands. `where.exe node` resolves only those two binaries. Node 22 is not installed, so the CI Node 22 gate stays unverified.
 - `.firebaserc` default project is `demo-writtenboard`. The `production` alias is `writtenboard`. Any real deploy must pass `--project` explicitly. This mission does not deploy.
 - `apphosting.yaml` sets `WRITTENBOARD_RUNTIME=app-hosting` and `CLEANUP_FORCE_DRY_RUN=1`. It must not contain a service-account key or `WRITTENBOARD_CONFIRM_PRODUCTION`.
 - Confirm values, left empty in git: `cleanup`, `bootstrap`, `worker`, `worker-rtmp`, `rollout-poll`. See `.env.example`.
@@ -132,12 +134,12 @@ Roll the app and the worker back separately. Leave the deny-all client rules and
 
 ## Evidence limits
 
-- **Local ffmpeg delivery.** `status: broadcast` means one healthy ffmpeg process accepted every frame on stdin. It does not mean YouTube acknowledged the session or that a viewer watched it. The lifecycle harness and the RTMP unit tests use an in-memory sink. They do not spawn ffmpeg. ffmpeg 9.0.2 is on this machine's PATH and was not started.
-- **OBS.** Tests use a fake WebSocket presenter. No OBS Studio session was opened. The worker is limited to `ws://127.0.0.1:4455` and refuses to start or claim while OBS streaming or recording is active.
-- **RTMP.** No remote ingest and no YouTube Studio preview were exercised.
-- **Node.** Mission 008 commands below ran on Node v24.22.1. Task 012's `npm.cmd` commands ran on Node v24.21.0. CI's Node 22 job was not run here. Node 22 is not installed. Playwright browsers and the Node 22 image can still fail independently.
-- **Browser.** The lifecycle UI suite opens the report form and the ops console with emulator session cookies. It does not complete browser Confirm, because the production bundle cannot mint a client ID token. The lifecycle browser path does not submit the report form. API mutations in that harness use bearer tokens. Mission 008 local `npx playwright test e2e/smoke.spec.ts` covered the signed-out smoke cases: 4 passed (14.8s). Task 012 ran that smoke path again and got 4 passed (12.9s). `npm run test:e2e` on Node 22 was not run. A signed browser PUT and a completed browser report remain unverified in both runs.
-- **Signed upload URL.** In the Mission 008 emulator run, and again in the Task 012 run, `POST /api/uploads/prepare` for a valid JPEG returned HTTP 500 `Could not prepare upload`. Signing had no Admin credentials. The body was not a Google or YouTube URL, and the harness counted that as fail-closed. Image finalization was checked by writing the object with the Admin SDK. A browser PUT to a signed URL was not executed.
+- **Local ffmpeg delivery.** `status: broadcast` means one healthy ffmpeg process accepted every frame on stdin. It does not mean YouTube acknowledged the session or that a viewer watched it. The lifecycle harness and the RTMP unit tests use an in-memory sink. They do not spawn ffmpeg. ffmpeg 9.0.2 is on this machine's PATH and was not started. Task 015 did not start it.
+- **OBS.** Tests use a fake WebSocket presenter. No OBS Studio session was opened. Task 015 did not open one. The worker is limited to `ws://127.0.0.1:4455` and refuses to start or claim while OBS streaming or recording is active.
+- **RTMP.** No remote ingest and no YouTube Studio preview were exercised. Task 015 did not open a remote ingest.
+- **Node.** Mission 008 commands below ran on Node v24.22.1. Task 012 and task 015 `npm.cmd` commands ran on Node v24.21.0. CI's Node 22 job was not run here. Node 22 is not installed. The Node 22 gate is unverified. Playwright browsers and the Node 22 image can still fail independently.
+- **Browser.** The lifecycle UI suite opens the report form and the ops console with emulator session cookies. It does not complete browser Confirm, because the production bundle cannot mint a client ID token. The lifecycle browser path does not submit the report form. API mutations in that harness use bearer tokens. Mission 008 local `npx playwright test e2e/smoke.spec.ts` covered the signed-out smoke cases: 4 passed (14.8s). Task 012 ran that smoke path again and got 4 passed (12.9s). Task 015 lifecycle browser checks were 2 passed (6.6s) and still do not submit the report form. Task 015 smoke was 4 passed (12.8s). `npm run test:e2e` on Node 22 was not run. A signed browser PUT and a completed browser report remain unverified.
+- **Signed upload URL.** In the Mission 008 emulator run, again in the Task 012 run, and again in the Task 015 run, `POST /api/uploads/prepare` for a valid JPEG returned HTTP 500 `Could not prepare upload`. Signing had no Admin credentials. The body was not a Google or YouTube URL, and the harness counted that as fail-closed. That HTTP 500 is a gap. It does not prove a signed upload. Image finalization was checked by writing the object with the Admin SDK. A browser PUT to a signed URL was not executed.
 - **Emulators.** Auth, Firestore, and Storage emulators on `demo-writtenboard` are the Firebase evidence. They are not a staging project. Rules deployment and CORS on a real bucket were not run.
 - **Other open product gates.** `APP_CHECK_MODE` remains `off`. Legal pages are drafts. Budget alerts and an owner-operated backup were not created.
 
@@ -175,7 +177,7 @@ Not verified in either run: a browser PUT to a signed URL, a completed browser r
 
 ## Task 013 medium findings
 
-Base `6132c5073bdfc334b965cd60f6b1db4309e2a50b`. The three confirmed medium findings from task 009 are fixed in this tree. The coordinator records the implementation commit.
+Base `6132c5073bdfc334b965cd60f6b1db4309e2a50b`. The three confirmed medium findings from task 009 are fixed in this tree. Implementation `1e05d902c742654fe22a4d945615ef6670a29a8a`, merge `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`.
 
 - Canonical copy is pinned to the validated Storage generation. Metadata and bytes are read from that generation, the rewrite sends `sourceGeneration`, and the destination precondition is `ifGenerationMatch: 0`. A retry is accepted only when the destination already matches those bytes.
 - A revocation watch error aborts playback as `interrupted`. The item does not complete. OBS restores Holding. The queue is requeued when this worker still owns the claim. Callbacks after the watch closes are ignored. A partial download is removed if the read is cancelled.
@@ -189,11 +191,42 @@ Base `6132c5073bdfc334b965cd60f6b1db4309e2a50b`. The three confirmed medium find
 
 The lifecycle harness can still count HTTP 500 `Could not prepare upload` as fail-closed. That does not prove a signed upload. A browser report submission remains unverified. Production recommendation stays **NO-GO**.
 
+## Task 014 review verdict
+
+Read-only review of HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de` (implementation `1e05d902c742654fe22a4d945615ef6670a29a8a` on base `6132c5073bdfc334b965cd60f6b1db4309e2a50b`), including the task 012 edit `0d383978dc447a83ffc57c559f486c6495041cdd`. Code review accepted. M1, M2, and M3 are confirmed resolved. No Critical, High, or safety-critical finding. That review edited no product files. Its local run was Node v24.21.0: type-check exit 0, lint exit 0, and Vitest 31 files, 321 tests, exit 0. It did not rerun build, preflight, emulators, or Playwright.
+
+Low notes from that review stay open. They are not release blockers, and task 015 does not change the code for them:
+
+- A repeating watch error requeues as `interrupted` without reducing attempts (`workers/broadcast/player.ts` with `workers/broadcast/transitions.ts`). It does not write `played` or `broadcast`.
+- The post-playback yield is best-effort. Claim fencing and the still-approved gate remain the revocation guarantees.
+- A replacement object on the same pending path is removed only for the validated generation. A later object stays in `pending-uploads/` until the 24-hour cleanup and is not canonicalized.
+- Generation pinning was checked against `@google-cloud/storage` 7.22.0 and unit fakes, not against the Storage emulator or real GCS.
+
+## Task 015 final validation
+
+Tested HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de` before this documentation edit. Runtime for `npm.cmd`: Node v24.21.0 at `C:\Program Files\nodejs\node.exe`, npm 11.19.0. PATH also has cursor-agent Node v24.22.1, and that binary did not run these `npm.cmd` commands. `where.exe node` finds only those two binaries. Node 22 is not installed, so that gate is unverified. OpenJDK 21.0.13. ffmpeg 9.0.2 is on PATH and was not started. No OBS Studio session was opened. No remote ingest. No `.env.local` was present or loaded. Credential, stream-key, OBS, and production-confirm variables were unset. Firebase CLI 15.35.0 ran only as `emulators:exec` for project `demo-writtenboard`. Loopback ports 8080, 9099, 9199, 4000, 4400, 3117, 3110, and 9150 were closed after the commands exited.
+
+Synthetic build configuration, process-only and not written to disk: `NEXT_PUBLIC_FIREBASE_API_KEY=test-api-key`, empty auth domain, app id, and App Check site key, project `demo-writtenboard`, bucket `demo-writtenboard.appspot.com`, `APP_CHECK_MODE=off`. No private key, client email, stream key, OBS password, or production confirm flag. The empty auth domain and app id keep `firebaseClient()` incomplete, which is what the lifecycle browser check asserts. The CI workflow's full placeholder set was not used for the served bundle. The Node 22 CI job was not run.
+
+- `npm.cmd run type-check` — exit 0. `tsc --noEmit`.
+- `npm.cmd run lint` — exit 0. No ESLint warnings or errors. `next lint` printed its Next.js 16 deprecation notice.
+- `npm.cmd test` — exit 0. Vitest v2.1.9: 31 files, 321 tests, duration 41.96s, before this documentation edit.
+- `npm.cmd run ops:preflight -- --ci` — exit 0. JSON `ok` true, `classification` `unconfigured`, `credentialsConfigured` false, `deployment.ok` true, `ci.ok` true.
+- `npm.cmd run build` — exit 0. Next.js 15.5.28 compiled successfully in 27.1s and generated 19 static pages.
+- `powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1` — exit 0 in about 95s. `e2e lifecycle checks: 141/141 passed`. Included `emulator lifecycle: 33/33 passed`, security-rules `failed` 0 with 10 named client checks, and Playwright `e2e/lifecycle-ui.spec.ts` 2 passed (6.6s). Emulators shut down with the script. `POST /api/uploads/prepare` for a valid JPEG returned HTTP 500 `Could not prepare upload`. The lifecycle browser path does not submit the report form.
+- `npx.cmd playwright test e2e/smoke.spec.ts --reporter=line` — exit 0. 4 passed (12.8s). Playwright started `next start` on `127.0.0.1:3110` and that port was closed afterward. This is not `npm run test:e2e` on Node 22.
+
+`scripts/emulator-lifecycle-test.ts` and `scripts/emulator-security-rules.ts` ran inside the lifecycle harness, on `demo-writtenboard` and loopback ports. These were not started: `scripts/emulator-run-broadcast.ps1`, `scripts/emulator-run-obs.ps1`, `scripts/poll-rollout.ps1`, `scripts/schedule-cleanup.example.sh`, and `scripts/bootstrap-admin.ts`. They start a worker, OBS, a recording, or a cloud call.
+
+Not verified in this run: Node 22 CI, a browser PUT to a signed URL, a completed browser report submission, a generation-pinned rewrite against the Storage emulator or real GCS, real OBS, real RTMP, staging rules, indexes, Storage rules, and CORS, App Check `enforce`, an owner backup, monitoring, budgets, cleanup scheduling, and legal review. The signed-upload HTTP 500 and the absent browser report completion stay explicit gaps.
+
+Production recommendation stays **NO-GO** for production deploy, public launch, and any livestream. The full unit suite is run again after this documentation edit. That second result is recorded in the task report, not by editing this sentence again.
+
 ## Release blockers
 
 These block a production GO. They are not instructions to close them from this workspace.
 
-1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Task 013 resolves the three confirmed medium findings from task 009. Canonical copy is pinned to the validated Storage generation (`app/api/submissions/route.ts`). A revocation watch error aborts playback (`workers/broadcast/player.ts`). A signing failure releases the upload prepare quota (`app/api/uploads/prepare/route.ts`). Task 012 changed `tests/release-readiness.test.ts` after the task 011 recheck, and this record changes again with those fixes, so the tree needs another independent recheck. This is not a production GO.
+1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Task 013 resolves the three confirmed medium findings from task 009. Canonical copy is pinned to the validated Storage generation (`app/api/submissions/route.ts`). A revocation watch error aborts playback (`workers/broadcast/player.ts`). A signing failure releases the upload prepare quota (`app/api/uploads/prepare/route.ts`). Task 014 accepted HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Task 015 validated that HEAD locally. A later product or test edit needs another independent recheck. This is not a production GO.
 2. Node 22 CI has not been run on this release change.
 3. No staging project received rules, indexes, Storage rules, or CORS. The local prepare route returned HTTP 500 `Could not prepare upload` instead of a signed URL, so a browser PUT was not verified.
 4. Real OBS and real RTMP were not validated. Local `broadcast` evidence is stdin acceptance or an in-memory sink.
@@ -203,7 +236,7 @@ These block a production GO. They are not instructions to close them from this w
 
 ## Claude review handoff
 
-Task 009 reviewed the integrated range `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b`. That range includes Mission 001 `1070beed36bb39c7ae1ed50980cc1e9034be8b9c` and `bd1b8886611995ea794082de050651fa8b469190`, and Mission 008 `c906145208ee48d63141ea1badaf1ebdad634fb1` (merge `29155392224c04c943f88a0e7831196b36c3823b`). The previous boundary `b45d8bf69efe9e223ddbd664b68d325523e25406`..`92274106ce6c0ba12683190fb78b24ee3fbf80c6` left out Mission 001's `1070bee`, Mission 001's second commit `bd1b888`, and the Mission 008 commit. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f`. Its code-review verdict was accept, with no open critical or high finding. The production recommendation stays **NO-GO**. The Task 012 test assertion edit needs another independent recheck. Read-only. Do not deploy, push, or start OBS, a worker, or a stream.
+Task 009 reviewed the integrated range `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b`. That range includes Mission 001 `1070beed36bb39c7ae1ed50980cc1e9034be8b9c` and `bd1b8886611995ea794082de050651fa8b469190`, and Mission 008 `c906145208ee48d63141ea1badaf1ebdad634fb1` (merge `29155392224c04c943f88a0e7831196b36c3823b`). The previous boundary `b45d8bf69efe9e223ddbd664b68d325523e25406`..`92274106ce6c0ba12683190fb78b24ee3fbf80c6` left out Mission 001's `1070bee`, Mission 001's second commit `bd1b888`, and the Mission 008 commit. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f`. Its code-review verdict was accept, with no open critical or high finding. The production recommendation stays **NO-GO**. Task 014 accepted HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`, including the task 012 assertion edit and the task 013 fixes. No open critical or high finding came out of that pass. A later product or test edit needs another independent recheck. Read-only. Do not deploy, push, or start OBS, a worker, or a stream.
 
 | Area | Where to look |
 | --- | --- |
