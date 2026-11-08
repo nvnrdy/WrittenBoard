@@ -287,6 +287,10 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 
 RTMP outage, backpressure, reconnect, stale claims, and shutdown use an in-memory frame sink. A failed sink cannot be stored as `broadcast`. OBS Holding failure uses an in-memory presenter and cannot be stored as `played_obs`. The same command also runs `scripts/emulator-lifecycle-test.ts` and `scripts/emulator-security-rules.ts`. It then opens the report form and ops console in a headless browser and stops that server before exiting. `broadcast` in this harness means local frame acceptance by the fake sink, not a viewer receipt. The process-level encoder and OBS websocket cases remain in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
 
+## Release validation limits
+
+The release assessment lives in [docs/release-readiness.md](release-readiness.md). Local proof of `broadcast` is ffmpeg stdin acceptance on one process. Unit tests and the lifecycle harness use an in-memory sink; that harness does not spawn ffmpeg. A real OBS WebSocket session and a real YouTube RTMP ingest are outside this local evidence. CI targets Node 22, so a pass on another Node version does not replace the GitHub Actions job. The lifecycle browser checks do not submit the report form, because the production bundle has no emulator web config. Signed-out coverage is `e2e/smoke.spec.ts`, which is the CI Playwright job. `scripts/poll-rollout.ps1` and `scripts/schedule-cleanup.example.sh` are owner commands: each exits until `WRITTENBOARD_CONFIRM_PRODUCTION` is set to the value named in `.env.example`.
+
 ## Fail-closed notes
 
 - Image and video automated moderation returns fail/hold when no provider is configured, so a human must review.
@@ -329,3 +333,5 @@ Preserve Firestore rules that deny client writes, revocation fencing in the work
 - `apphosting.yaml` sets `WRITTENBOARD_RUNTIME=app-hosting` and `CLEANUP_FORCE_DRY_RUN=1`. It must not contain a service account key or `WRITTENBOARD_CONFIRM_PRODUCTION`.
 - CI runs `npm run ops:preflight -- --ci` and must not hold Admin credentials, a cleanup secret, a stream key, or a confirm flag.
 - Cleanup scheduling for later owner execution is `config/cleanup-scheduler.example.json` and the procedure in `docs/cleanup-and-trust.md`. The example stays paused, on `<staging-project>`, with `dryRun=1`.
+- `scripts/poll-rollout.ps1` contacts production App Hosting. It exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`.
+- `scripts/schedule-cleanup.example.sh` posts `dryRun=1` and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`.

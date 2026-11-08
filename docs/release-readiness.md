@@ -1,0 +1,183 @@
+# WrittenBoard release readiness
+
+Mission 008 assessment of the integrated tree. Parent commit `92274106ce6c0ba12683190fb78b24ee3fbf80c6` on `conductor/task/20261108-041656-r2-008`. This file is preparation only. It does not deploy, push, schedule a job, start OBS, or start a stream.
+
+## Provisional recommendation
+
+**NO-GO** for production deploy, public launch, and any livestream.
+
+This is a provisional engineering assessment. It remains subject to the independent Claude review. This repository does not assign that review and does not mark it complete. The coordinator assigns Claude a read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor.
+
+No safety-critical code defect was bypassed to finish this mission. The NO-GO stands because the release gates in [Release blockers](#release-blockers) are still open.
+
+## Missions
+
+Worker `report.json` files from Missions 005–007 are not stored in this worktree. Integration is the merge commits below. Mission 008 re-checked those results in the tree and re-ran validation on the final files.
+
+| Mission | Status | Implementation | Merge |
+| --- | --- | --- | --- |
+| 001 Admin revocation | Integrated. Permanent approved, queued, and playing revocation, playback cancel, audit retention, media purge retries, authorization, and stale-claim fencing. Not reimplemented in this round. | `1070beed36bb39c7ae1ed50980cc1e9034be8b9c`, `bd1b8886611995ea794082de050651fa8b469190` | `b42e0a7dc0623ed2547e083a6bd450a38c73cfba`, `b45d8bf69efe9e223ddbd664b68d325523e25406` |
+| 002 Public reporting | Integrated. Signed-in report UI, ID validation, transactional daily cap and deduplication, uniform confirmation, moderator resolve/dismiss, atomic audit. | `d7a48581936d5947ed3ec54cb64d718083552e59` | `bfc2b7cd756c51df21aa7d02f3107b3243b362dd` |
+| 003 RTMP reliability | Integrated. `broadcast` requires every frame accepted by one healthy local ffmpeg generation. Outage, backpressure, and reconnect cannot succeed the item. | `659edddb966639528707abe9539a6e09e444aee4` | `3460de4d787cec3264991a046ad3b3b5f04d0126` |
+| 004 OBS reliability | Integrated. Stage 2D retained. Startup and claims refuse active streaming or recording. `played_obs` requires Holding restoration. Shutdown restores Holding and releases the lease. | `54cc23c7a2f5c34f5b27ddc5c85736cefce844d1` | `8f7c80cd4f50675d4d35525d638e4f69d8488e03` |
+| 005 Firebase security | Integrated. Client Firestore writes stay denied. Storage client access stays denied. Signed uploads pin content type and exact length. Finalization checks path, size, and signature. `storage.cors.json` added. App Check policy is `off` / `monitor` / `enforce`. Emulator rules harness added. | `4cb464d594839f6fcf729912c4a1bf6ff14d5721` | `b8954977fe1a206515d69b88ab79b8cac7bad741` |
+| 006 Production safeguards | Integrated. `GET /api/health`, `npm run ops:preflight`, cleanup and worker confirm gates, paused dry-run scheduler example, `.firebaserc` default `demo-writtenboard`. No production call. | `02fe8b22c0f6bcab8146fe59f6c1c178b35b33ef` | `b18f5882a58a3b5670379e32bd4b8a75d4a5006b` |
+| 007 End-to-end validation | Integrated. `scripts/emulator-e2e-lifecycle.ps1` covers visitor → submission → moderation → dry-run playback → report → revoke, plus in-memory RTMP and OBS failures, the lifecycle script, and the rules script. | `e14b14bd2ee6a8c90f1a7391ebd66919afa63af0` | `92274106ce6c0ba12683190fb78b24ee3fbf80c6` |
+| 008 Release preparation | Done in this uncommitted change. Documentation, empty-secret example env, owner-script guards, and this assessment. The conductor commits. | not committed | not merged |
+
+## Environment
+
+- App: Next.js 15, TypeScript, Tailwind. Firebase Admin stays on the server.
+- Copy `.env.example` to `.env.local` for local app development. Every secret in the example stays empty. This mission did not read `.env.local` (it is not in the task folder).
+- The worker (`npm run worker:dev`) reads the process environment only. It does not load `.env.local`.
+- CI installs Node 22 (`.github/workflows/ci.yml`). This workspace ran Node v24.22.1 and npm 11.19.0.
+- `.firebaserc` default project is `demo-writtenboard`. The `production` alias is `writtenboard`. Any real deploy must pass `--project` explicitly. This mission does not deploy.
+- `apphosting.yaml` sets `WRITTENBOARD_RUNTIME=app-hosting` and `CLEANUP_FORCE_DRY_RUN=1`. It must not contain a service-account key or `WRITTENBOARD_CONFIRM_PRODUCTION`.
+- Confirm values, left empty in git: `cleanup`, `bootstrap`, `worker`, `worker-rtmp`, `rollout-poll`. See `.env.example`.
+
+## Safe local validation
+
+Run these from the repo root. On Windows, use `npm.cmd` when PowerShell's execution policy blocks `npm`.
+
+```powershell
+npm run type-check
+npm run lint
+npm test
+npm run ops:preflight -- --ci
+npm run build
+powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
+```
+
+`npm run build` has to finish before the lifecycle script. The script forces `demo-writtenboard`, loopback Auth (`127.0.0.1:9099`), Firestore (`127.0.0.1:8080`), and Storage (`127.0.0.1:9199`), and `BROADCAST_MODE=dry-run`. It unsets credentials, stream keys, and OBS settings. It starts emulators with `firebase emulators:exec` and stops them when the command exits. The temporary `next start` is production mode, so plain HTTP cookie and session calls are rejected; mutations use bearer tokens. That process is stopped before exit.
+
+These commands do not load `.env.local`, deploy, push, start the broadcast worker, spawn ffmpeg, or open OBS or YouTube.
+
+`npm run test:e2e` is the CI smoke path (`e2e/smoke.spec.ts`). It builds, then Playwright starts `next start` and stops it. It does not use the Firebase emulators. Signed-out `/report` and `/admin` redirect to `/auth`.
+
+## Firebase prerequisites
+
+Deploy rules, indexes, and Storage rules only as a later owner, and only with an explicit staging project:
+
+```bash
+firebase deploy --only firestore:rules,firestore:indexes,storage --project <staging>
+```
+
+Committed prerequisites:
+
+- `firestore.rules`: client writes are denied. Profile and own-submission reads are owner-or-moderator. Reports, queue, and audit reads are moderator-only. `nicknames`, `rate_limits`, and `system` are server-only. The default match denies read and write.
+- `storage.rules`: every client read and write is denied, including `pending-uploads/` and `submissions/`.
+- `firestore.indexes.json` composites the app queries: submissions by `userId`+`createdAt`, `status`+`createdAt`, and `status`+`updatedAt` (both orders); `broadcast_queue` by `status`+`createdAt`; `reports` by `status`+`createdAt` and `reporterUid`+`submissionId`.
+- `storage.cors.json` allows GET, HEAD, PUT, and OPTIONS from the production origins and loopback, including `Content-Type` and `x-goog-content-length-range`. `firebase deploy` of Storage rules does not apply CORS. A later owner applies it to a staging bucket:
+
+```bash
+gsutil cors set storage.cors.json gs://<staging-bucket>
+```
+
+Keep `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` and `FIREBASE_STORAGE_BUCKET` identical, and prefer the `*.firebasestorage.app` name from the SDK config.
+
+## Configuration checks
+
+- `npm run ops:preflight` reads deployment files and the process environment. It does not load `.env.local` or contact Firebase. `--ci` fails when credentials, a stream key, an OBS password, a cleanup secret, or `WRITTENBOARD_CONFIRM_PRODUCTION` is set.
+- `GET /api/health` reports `production`, `staging`, `emulator`, `unconfigured`, or `unsafe`. `unsafe` and `unconfigured` are HTTP 503. The route does not open Firebase.
+- The worker's own `GET /` (when `PORT` is set) is a separate liveness payload: `ok`, `alert`, `phase`, `leaseHeld`, `encoderUp`, `obsConnected`, `holdingRestored`. HTTP 503 is reserved for `stopping`. `alert: encoder-down` stays HTTP 200 so a platform check does not kill RTMP reconnect.
+- Worker startup calls `assertWorkerMayStart` before importing Firebase Admin. Production `rtmp` requires `WRITTENBOARD_CONFIRM_PRODUCTION=worker-rtmp`. The demo project with all three loopback emulator hosts may run `dry-run`, `record`, or `obs`, and refuses `rtmp`.
+
+## Backup and recovery
+
+Nothing in this mission created a backup or contacted production. Operator decisions are `lib/ops/recovery.ts` and [docs/broadcast-ops.md](broadcast-ops.md) (Backup and recovery):
+
+- Submission status is the source of truth. Cleanup may delete only canonical `submissions/{id}/original` for rejected or revoked rows older than 30 days, and `pending-uploads/{uid}/{uuid}.{ext}` older than 24 hours. It deletes the object first, then clears `storagePath`. It does not delete the submission document or `audit_logs`.
+- Do not restore a revoked submission to `approved` from a backup, and do not delete `audit_logs` to tidy a rollback.
+- Stop every worker, wait for `BROADCAST_LEASE_TTL_MS`, then start one dry-run worker. Do not delete `system/broadcast_worker` to force a second encoder on air.
+- Keep `workers/.work` files named `record-*`, and keep staged OBS files when Holding was not restored. The next worker start removes `item-`, `txt-`, and `obs-` scratch files only.
+
+## Cleanup scheduling
+
+The committed example `config/cleanup-scheduler.example.json` is paused, targets `<staging-project>`, and calls `?dryRun=1`. Do not apply it from a task workspace. The owner sequence is in [docs/cleanup-and-trust.md](cleanup-and-trust.md): dry-run until `wouldDelete` is understood, then a separate live configuration. Hosted cleanup stays a dry-run while `CLEANUP_FORCE_DRY_RUN=1`.
+
+`scripts/schedule-cleanup.example.sh` exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`, and it posts `{"dryRun":true}`.
+
+## Monitoring
+
+- App process: poll `GET /api/health`. Treat `classification: unsafe` or HTTP 503 as not ready. The body lists configuration problems and does not include secret values.
+- Worker process: poll the worker health port. `encoder-down` means RTMP is reconnecting and not claiming. `obs-disconnected` means OBS mode lost its socket. `stopping` is HTTP 503.
+- One Firestore lease (`system/broadcast_worker`) is the concurrency control. A second worker waits in standby.
+- This mission did not create monitors, alerts, or uptime checks in any cloud project.
+
+## Staged rollout
+
+Owner sequence for later. This mission executed none of it.
+
+1. Use a Firebase project that is not production `writtenboard`. Set `WRITTENBOARD_ENV=staging` for worker and cleanup commands against that project.
+2. Deploy rules, indexes, and Storage rules with an explicit `--project`. Apply `storage.cors.json` to that staging bucket.
+3. Deploy the app with the committed `CLEANUP_FORCE_DRY_RUN=1`. Confirm `GET /api/health` is `ok` and the classification is `staging`.
+4. Run `npm run ops:preflight` on the operator machine and confirm CI `ops:preflight --ci` is green on Node 22.
+5. Dry-run the worker against staging until claim, skip, pause, and revoke match [docs/broadcast-ops.md](broadcast-ops.md). Then record mode, and watch the `.flv`.
+6. Exercise `/report`, moderator resolve/dismiss, and revoke of a queued item, a playing item, and an already aired item on staging.
+7. Create an unlisted YouTube event. Run `rtmp` only with `WRITTENBOARD_CONFIRM_PRODUCTION=worker-rtmp`, and confirm the Studio preview. `broadcast` still means local ffmpeg acceptance, so the preview is the viewer check.
+8. For OBS, keep streaming and recording off until a person starts them in OBS. The worker must not be the thing that starts the output.
+9. Repeat the cleanup dry-run on staging before any live schedule. Production cleanup still requires `WRITTENBOARD_RUNTIME=app-hosting`.
+10. `scripts/poll-rollout.ps1` can poll an existing production App Hosting rollout. It exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`. It is not a local validation command.
+
+## Rollback
+
+Roll the app and the worker back separately. Leave the deny-all client rules and the indexes in place.
+
+- Do not deploy rules that allow client writes.
+- Do not roll the worker back to a revision that can mark `broadcast` without local delivery, or that can write `played_obs` without Holding restoration.
+- After either rollback, dry-run one approved text item and confirm a revoked item is not requeued.
+- Preserve revoked rows, `audit_logs`, and queue rows already marked `revoked`.
+
+## Evidence limits
+
+- **Local ffmpeg delivery.** `status: broadcast` means one healthy ffmpeg process accepted every frame on stdin. It does not mean YouTube acknowledged the session or that a viewer watched it. The lifecycle harness and the RTMP unit tests use an in-memory sink. They do not spawn ffmpeg. ffmpeg 9.0.2 is on this machine's PATH and was not started.
+- **OBS.** Tests use a fake WebSocket presenter. No OBS Studio session was opened. The worker is limited to `ws://127.0.0.1:4455` and refuses to start or claim while OBS streaming or recording is active.
+- **RTMP.** No remote ingest and no YouTube Studio preview were exercised.
+- **Node.** Commands below ran on Node v24.22.1. CI's Node 22 job was not run here. Playwright browsers and the Node 22 image can still fail independently.
+- **Browser.** The lifecycle UI suite opens the report form and the ops console with emulator session cookies. It does not complete browser Confirm, because the production bundle cannot mint a client ID token. API mutations in that harness use bearer tokens. Local `npx playwright test e2e/smoke.spec.ts` covered the signed-out smoke cases. `npm run test:e2e` on Node 22 was not run.
+- **Signed upload URL.** In this emulator run, `POST /api/uploads/prepare` for a valid JPEG returned HTTP 500 `Could not prepare upload`. Signing had no Admin credentials. The body was not a Google or YouTube URL, and the harness counted that as fail-closed. Image finalization was checked by writing the object with the Admin SDK. A browser PUT to a signed URL was not executed.
+- **Emulators.** Auth, Firestore, and Storage emulators on `demo-writtenboard` are the Firebase evidence. They are not a staging project. Rules deployment and CORS on a real bucket were not run.
+- **Other open product gates.** `APP_CHECK_MODE` remains `off`. Legal pages are drafts. Budget alerts and an owner-operated backup were not created.
+
+## Mission 008 validation
+
+Local runtime: Node v24.22.1, npm 11.19.0. OpenJDK 21.0.13 is installed for the Firestore emulator. ffmpeg 9.0.2 is on PATH and was not started. No `.env.local` was present.
+
+Command results for this run:
+
+- `npm run type-check` — exit 0. `tsc --noEmit`.
+- `npm run lint` — exit 0. No ESLint warnings or errors. `next lint` printed its Next.js 16 deprecation notice.
+- `npm test` — exit 0. Vitest v2.1.9: 29 files, 301 tests, duration 22.16s, on the run that first included `tests/release-readiness.test.ts`. Confirmation after this log was inserted: exit 0, 29 files, 301 tests.
+- `npm run ops:preflight -- --ci` — exit 0. JSON `ok` true, `classification` `unconfigured`, `credentialsConfigured` false, `deployment.ok` true, `ci.ok` true.
+- `npm run build` — exit 0. Next.js 15.5.28 compiled successfully in 20.6s and generated 19 static pages.
+- `powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1` — exit 0 in about 82s. `e2e lifecycle checks: 141/141 passed`. That included `emulator lifecycle: 33/33 passed`, security-rules `failed` 0 with 10 named client checks, and Playwright `e2e/lifecycle-ui.spec.ts` 2 passed (4.7s). Emulators shut down with the script. `POST /api/uploads/prepare` for a valid JPEG returned HTTP 500 `Could not prepare upload`.
+- `npx playwright test e2e/smoke.spec.ts --reporter=line` — exit 0. 4 passed (14.8s). Playwright started `next start` for that command and the process exited. This is not the CI `npm run test:e2e` script, which also rebuilds.
+
+## Release blockers
+
+These block a production GO. They are not instructions to close them from this workspace.
+
+1. Independent Claude review has not been done.
+2. Node 22 CI has not been run on this release change.
+3. No staging project received rules, indexes, Storage rules, or CORS. The local prepare route returned HTTP 500 `Could not prepare upload` instead of a signed URL, so a browser PUT was not verified.
+4. Real OBS and real RTMP were not validated. Local `broadcast` evidence is stdin acceptance or an in-memory sink.
+5. App Check is `off`. Public launch wants `enforce` only after a real submit, report, and sign-in succeed with the site key.
+6. Cleanup scheduling, backup, budget alerts, and counsel review have not been executed. The committed cleanup path stays a dry-run.
+7. The lifecycle browser path does not submit the report form. Local smoke passed 4 tests, including signed-out redirects. CI `npm run test:e2e` on Node 22 was not run.
+
+## Claude review handoff
+
+Review the integrated range `b45d8bf69efe9e223ddbd664b68d325523e25406`..`92274106ce6c0ba12683190fb78b24ee3fbf80c6` plus the uncommitted Mission 008 files. Read-only. Do not deploy, push, or start OBS, a worker, or a stream.
+
+| Area | Where to look |
+| --- | --- |
+| Security | `firestore.rules`, `storage.rules`, `lib/media/upload-policy.ts`, `lib/media/finalize.ts`, `lib/firebase/app-check-policy.ts`, `lib/reports/origin.ts`, `tests/security.test.ts`, `tests/upload-policy.test.ts`, `SECURITY_AUDIT.md` |
+| Revocation | `lib/moderation/`, `app/admin/`, `tests/moderation-revoke.test.ts`, `tests/admin-queue-revoke.test.ts` |
+| Reporting | `app/report/`, `app/api/reports/`, `lib/reports/`, `tests/reports.test.ts` |
+| RTMP | `workers/broadcast/output.ts`, `workers/broadcast/player.ts`, `tests/broadcast-rtmp-delivery.test.ts` |
+| OBS / Stage 2D | `workers/broadcast/obs/`, `workers/broadcast-worker.ts`, `tests/broadcast-obs.test.ts` |
+| Firebase emulators | `scripts/emulator-security-rules.ts`, `scripts/emulator-e2e-lifecycle.ts`, `storage.cors.json`, `firestore.indexes.json` |
+| Safeguards | `lib/ops/safeguards.ts`, `lib/ops/recovery.ts`, `scripts/ops-preflight.ts`, `scripts/poll-rollout.ps1`, `scripts/schedule-cleanup.example.sh` |
+| Documentation | this file, `README.md`, `docs/broadcast-ops.md`, `docs/cleanup-and-trust.md`, `.env.example` |
+
+Known limits to weigh, not to re-test against production: in-memory encoder and OBS fakes, no Node 22 run in this workspace, lifecycle browser Confirm not completed, App Check off, CORS not applied to a bucket, and no owner backup. `scripts/poll-rollout.ps1` still contains a production URL; the new guard has to stay ahead of `gcloud auth`.

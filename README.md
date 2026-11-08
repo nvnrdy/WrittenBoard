@@ -89,10 +89,17 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 - Backup, lease, staged-media, and rollback steps: [docs/broadcast-ops.md](docs/broadcast-ops.md) (Backup and recovery). They are procedures only; no production backup is created here
 
 ## Docs
+- [Release readiness](docs/release-readiness.md)
 - [Broadcast / OBS ops](docs/broadcast-ops.md)
 - [DNS & custom domain](docs/dns-and-domain.md)
 - [Cleanup, App Check, storage trust](docs/cleanup-and-trust.md)
 - [Auth domain branding](docs/auth-domain-branding.md)
+
+## Release readiness
+
+[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, and the handoff for independent review. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign or complete that review. CI remains Node 22; a local run on another Node version does not replace it.
+
+`scripts/poll-rollout.ps1` contacts production App Hosting and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`. `scripts/schedule-cleanup.example.sh` sends `dryRun=1` and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`. Leave that variable empty here.
 
 ## CI
 GitHub Actions runs type-check, lint, unit tests, `ops:preflight --ci`, production build, and Playwright smoke e2e on push/PR.
@@ -130,3 +137,5 @@ That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboa
 - [ ] Backup and recovery steps read (`docs/broadcast-ops.md`); production backup not taken from a task workspace
 - [ ] Custom domain DNS no longer points to `127.0.0.1` locally; Auth authorized domains updated
 - [ ] Budget alerts, App Check, an owner-operated backup, and legal counsel review before public launch
+- [ ] `docs/release-readiness.md` matches the release commit, and the independent Claude review reports no open critical or high findings
+- [ ] GitHub Actions on Node 22 is green for that commit
