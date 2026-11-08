@@ -5,7 +5,7 @@ import { firebaseClient } from '@/lib/firebase/client'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
-import { isRevocableStatus } from '@/lib/moderation/revoke'
+import { isRevocableStatus, queueStatusLabel } from '@/lib/moderation/revoke'
 import { submissionStatusLabel } from '@/lib/submissions/status-label'
 
 type Item = Record<string, unknown> & { id: string; type?: string; displayName?: string; contentText?: string; durationSeconds?: number | null; mediaReviewedAt?: string | null; status?: string; submissionId?: string; reason?: string; details?: string; lastBroadcastResult?: string | null }
@@ -30,6 +30,7 @@ export default function AdminClient({
   reports,
   revocable = [],
   revocableError = null,
+  queueError = null,
 }: {
   user: { uid: string; email?: string | null }
   role: string
@@ -38,6 +39,7 @@ export default function AdminClient({
   reports: Item[]
   revocable?: Item[]
   revocableError?: string | null
+  queueError?: string | null
 }) {
   const router = useRouter()
   const [busy, setBusy] = useState('')
@@ -307,21 +309,37 @@ export default function AdminClient({
           <aside>
             <div className="wa-card">
               <h2 style={{ margin: 0, fontSize: 20 }}>Broadcast queue</h2>
+              <p className="wa-muted">Whatever is on air is listed first. Revoke takes it off air immediately.</p>
+              {queueError && <p role="alert" className="wa-status">{queueError}</p>}
               <div className="wa-list">
-                {queue.map((q) => (
-                  <div key={q.id} className="wa-item" style={{ fontSize: 13 }}>
-                    <span>{String(q.type || q.submissionId)} — @{String(q.displayName || '')}</span>
-                    <span className="wa-row">
-                      <span className="wa-muted">{revoked.includes(String(q.submissionId || q.id)) ? 'revoked' : String(q.status)}</span>
-                      {!revoked.includes(String(q.submissionId || q.id)) && (
-                        <button type="button" className="wa-btn wa-btn-danger" disabled={!!busy} onClick={() => openAct(String(q.submissionId || q.id), 'revoke', { ...q, id: String(q.submissionId || q.id) })}>
-                          Revoke
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                ))}
-                {queue.length === 0 && <p className="wa-muted">Queue is empty.</p>}
+                {queue.map((q) => {
+                  const submissionId = String(q.submissionId || q.id)
+                  const isRevoked = revoked.includes(submissionId)
+                  const onAir = q.status === 'playing' && !isRevoked
+                  return (
+                    <div key={q.id} className="wa-item" style={{ fontSize: 13 }} data-queue-status={String(q.status)}>
+                      <span>
+                        {onAir && <b>On air · </b>}
+                        {String(q.type || submissionId)} — @{String(q.displayName || '')}
+                      </span>
+                      <span className="wa-row">
+                        <span className="wa-muted">{isRevoked ? 'revoked' : queueStatusLabel(q.status)}</span>
+                        {!isRevoked && (
+                          <button
+                            type="button"
+                            className="wa-btn wa-btn-danger"
+                            disabled={!!busy}
+                            aria-label={`Revoke ${q.status === 'playing' ? 'on-air' : 'queued'} submission ${submissionId}`}
+                            onClick={() => openAct(submissionId, 'revoke', { ...q, id: submissionId })}
+                          >
+                            {busy === submissionId ? 'Revoking…' : 'Revoke'}
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  )
+                })}
+                {queue.length === 0 && !queueError && <p className="wa-muted">Queue is empty.</p>}
               </div>
             </div>
 

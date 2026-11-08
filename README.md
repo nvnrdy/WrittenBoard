@@ -34,6 +34,7 @@ Staff (admin or moderator claim) can permanently revoke approved or previously a
 - A `queued` or `playing` queue entry is cancelled (`result: revoked`), so the item goes off air immediately and is never claimed again. Played/skipped/failed queue history is kept.
 - Media is deleted right away (best effort; the cleanup job removes leftovers). An audit log entry records the previous status.
 - Repeating a revoke is safe: it returns `alreadyRevoked: true` and writes no new audit entry.
+- The **Broadcast queue** list always shows what is on air (`playing`, listed first as *On air now*) separately from `queued` entries, each with Revoke. The on-air item is loaded by its own query, so it stays revocable however old its submission is and even when it is outside the 50-item Approved & aired list. If a queue query fails, the console shows an error and Revoke by submission ID still works.
 - The Approved & aired list needs the `submissions (status ASC, updatedAt DESC)` index from `firestore.indexes.json`. Until it is deployed the list shows an error and Revoke by submission ID still works.
 
 ## Broadcast worker

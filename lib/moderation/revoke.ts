@@ -33,3 +33,10 @@ export function planRevokeQueueUpdate(queue: { exists: boolean; status?: unknown
   if (typeof queue.status === 'string' && QUEUE_HISTORY_STATUSES.includes(queue.status)) return null
   return { status: 'cancelled', result: 'revoked' }
 }
+
+/** Admin label for a live broadcast queue entry, distinguishing what is on air from what is waiting. */
+export function queueStatusLabel(status: unknown): string {
+  if (status === 'playing') return 'On air now'
+  if (status === 'queued') return 'Queued'
+  return typeof status === 'string' && status ? status : 'unknown'
+}

@@ -228,7 +228,7 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - [ ] OBS installed and linked to the WrittenBoard YouTube channel
 - [ ] Scene: slate / "submissions open" while UGC is paused
 - [ ] Scene: fullscreen text/image/video for the current approved item
-- [ ] Operator watches the `/admin` broadcast queue and emergency controls
+- [ ] Operator watches the `/admin` broadcast queue (the on-air item is listed first as *On air now* with Revoke) and emergency controls
 - [ ] Worker stopped or in `dry-run`, so it cannot push to the same stream key
 
 ## Fail-closed notes

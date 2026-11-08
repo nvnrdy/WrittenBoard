@@ -4,6 +4,7 @@ import { currentUser, isModerator } from '@/lib/firebase/server-auth'
 import { db } from '@/lib/firebase/admin'
 import { serializeForClient } from '@/lib/serialize'
 import { REVOCABLE_STATUSES } from '@/lib/moderation/revoke'
+import { loadAdminQueue } from '@/lib/moderation/admin-queue'
 import AdminClient from './client'
 
 export const dynamic = 'force-dynamic'
@@ -13,9 +14,12 @@ export default async function AdminPage() {
   if (!user) redirect('/auth')
   if (!isModerator(user)) redirect('/')
 
-  const [pendingSnap, queueSnap, reportsSnap] = await Promise.all([
+  // The queue view loads playing entries separately from queued ones, so whatever is
+  // on air is always listed with Revoke, whatever its age. Its query failures are
+  // reported in the UI instead of failing the page.
+  const [pendingSnap, queueView, reportsSnap] = await Promise.all([
     db.collection('submissions').where('status', '==', 'pending_moderation').orderBy('createdAt', 'asc').limit(50).get(),
-    db.collection('broadcast_queue').where('status', '==', 'queued').orderBy('createdAt', 'asc').limit(50).get(),
+    loadAdminQueue(db),
     db.collection('reports').where('status', '==', 'open').orderBy('createdAt', 'asc').limit(50).get(),
   ])
 
@@ -40,7 +44,8 @@ export default async function AdminPage() {
       user={{ uid: user.uid, email: user.email }}
       role={user.admin ? 'admin' : 'moderator'}
       pending={pendingSnap.docs.map((d) => serializeForClient({ id: d.id, ...d.data() }))}
-      queue={queueSnap.docs.map((d) => serializeForClient({ id: d.id, ...d.data() }))}
+      queue={queueView.queue}
+      queueError={queueView.queueError}
       reports={reportsSnap.docs.map((d) => serializeForClient({ id: d.id, ...d.data() }))}
       revocable={revocable}
       revocableError={revocableError}
