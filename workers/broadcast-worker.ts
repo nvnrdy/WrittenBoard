@@ -13,6 +13,8 @@
  * - One worker at a time holds a Firestore lease (system/broadcast_worker); others wait as standby.
  * - dry-run/record/rtmp: one long-lived encoder keeps the stream connected; items and the idle slate are fed to it.
  * - obs: no encoder; ObsPresenter switches Holding/Content and never owns the stream key.
+ *   Startup and each claim refuse while OBS is already streaming or recording.
+ *   played_obs requires Holding to be restored. Otherwise the item fails and staged files stay.
  * - Revoke/reject, Skip and Pause UGC take the current item off air immediately.
  * - Status writes are fenced by a per-claim id, so a revoked item is never marked broadcast.
  * - rtmp `broadcast` (and record `played_record`) require every item frame to be
@@ -282,6 +284,13 @@ async function runObsLoop(cfg: WorkerConfig, lease: WorkerLease, queue: Broadcas
         }
         await sleep(cfg.pollMs)
         continue
+      }
+      // Fail closed before every claim if OBS starts streaming/recording.
+      try {
+        await presenter.assertOutputsIdle('pre-claim')
+      } catch (err) {
+        requestStop((err as Error).message, 1)
+        break
       }
       const item = await queue.claimNext(lastUserId, lastType)
       if (!item) {

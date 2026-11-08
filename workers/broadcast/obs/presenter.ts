@@ -13,6 +13,10 @@ import type { PlayOutcome } from '../transitions'
 import type { ObsClient } from './client'
 import { DEFAULT_OBS_SCENES, DEFAULT_OBS_SOURCES, ObsMediaInputAction, ObsMediaState } from './constants'
 import { cleanupFiles, prepareObsMedia, type ObsPreparedMedia } from './media'
+import { blankImageSettings, blankMediaSettings, imageFileSettings, mediaFileSettings } from './settings'
+
+/** Brief pause so OBS releases Windows file handles after STOP / path clear. */
+const FILE_LOCK_SETTLE_MS = 150
 
 export type ObsPresentResult =
   | { outcome: 'completed'; error: null; holdingRestored: boolean }
@@ -176,14 +180,66 @@ export class ObsPresenter {
 
     // Audio policy: content video is always muted (parity with compositor -an).
     await this.client.call('SetInputMute', { inputName: sources.video, inputMuted: true })
+    const mute = await this.client.call('GetInputMute', { inputName: sources.video })
+    if (!mute.inputMuted) {
+      throw new Error(`OBS source "${sources.video}" must be muted (audio policy)`)
+    }
+
+    await this.assertOutputsIdle('startup')
 
     const holding = await this.attemptHolding('startup')
     if (!holding.restored) {
       throw new Error(holding.reason || 'Could not confirm Holding scene at startup')
     }
+    await this.assertContentSourcesSafe('startup')
+
     this.started = true
     this.lastError = null
     this.log(`OBS presenter ready (Holding="${scenes.holding}", Content="${scenes.content}")`)
+  }
+
+  /**
+   * Fail closed if OBS is streaming or recording. Worker must never claim while
+   * a YouTube/local capture session is already owned outside this process.
+   */
+  async assertOutputsIdle(reason: string): Promise<void> {
+    this.requireConnected()
+    const stream = await this.client.call('GetStreamStatus')
+    if (stream.outputActive) {
+      throw new Error(`OBS streaming is ON (${reason}). Turn streaming OFF before the WrittenBoard OBS worker may claim.`)
+    }
+    const record = await this.client.call('GetRecordStatus')
+    if (record.outputActive) {
+      throw new Error(`OBS recording is ON (${reason}). Turn recording OFF before the WrittenBoard OBS worker may claim.`)
+    }
+  }
+
+  /** Content media sources must be hidden with blank paths (no stale paint). */
+  async assertContentSourcesSafe(reason: string): Promise<void> {
+    const scenes = this.sceneNames()
+    const sources = this.sourceNames()
+    for (const name of [sources.text, sources.image, sources.video]) {
+      const id = this.contentItems.get(name)
+      if (id === undefined) throw new Error(`Missing content source ${name}`)
+      const enabled = await this.client.call('GetSceneItemEnabled', {
+        sceneName: scenes.content,
+        sceneItemId: id,
+      })
+      if (enabled.sceneItemEnabled) {
+        throw new Error(`OBS source "${name}" is still visible (${reason}); expected hidden on Holding`)
+      }
+    }
+    const text = await this.client.call('GetInputSettings', { inputName: sources.text })
+    const image = await this.client.call('GetInputSettings', { inputName: sources.image })
+    const video = await this.client.call('GetInputSettings', { inputName: sources.video })
+    const textFile = String((text.inputSettings as { file?: string })?.file || '')
+    const imageFile = String((image.inputSettings as { file?: string })?.file || '')
+    const videoFile = String((video.inputSettings as { local_file?: string })?.local_file || '')
+    if (textFile || imageFile || videoFile) {
+      throw new Error(
+        `OBS content paths not blank (${reason}): text="${textFile ? 'set' : ''}" image="${imageFile ? 'set' : ''}" video="${videoFile ? 'set' : ''}"`,
+      )
+    }
   }
 
   async shutdown(): Promise<HoldingAttempt> {
@@ -255,6 +311,9 @@ export class ObsPresenter {
     } catch {
       // source may already be stopped
     }
+    await new Promise((r) => setTimeout(r, FILE_LOCK_SETTLE_MS))
+
+    // Hide media layers; keep Content BG enabled for correct layering when Content is shown next.
     await this.setEnabled(scenes.content, sources.text, false)
     await this.setEnabled(scenes.content, sources.image, false)
     await this.setEnabled(scenes.content, sources.video, false)
@@ -264,24 +323,37 @@ export class ObsPresenter {
     await this.client.call('SetInputSettings', {
       inputName: sources.text,
       overlay: true,
-      inputSettings: { file: '', unload: true },
+      inputSettings: blankImageSettings(),
     })
     await this.client.call('SetInputSettings', {
       inputName: sources.image,
       overlay: true,
-      inputSettings: { file: '', unload: true },
+      inputSettings: blankImageSettings(),
     })
     await this.client.call('SetInputSettings', {
       inputName: sources.video,
       overlay: true,
-      inputSettings: { local_file: '', is_local_file: true },
+      inputSettings: blankMediaSettings(),
     })
+    await this.client.call('SetInputMute', { inputName: sources.video, inputMuted: true })
+    await new Promise((r) => setTimeout(r, FILE_LOCK_SETTLE_MS))
   }
 
   /**
-   * Present one claimed item. Callers must only treat outcome=completed as
-   * eligible for played_obs after this returns completed with holdingRestored
-   * (or an explicit post-check). Command ack alone never implies YouTube broadcast.
+   * Unlink local staging files only after OBS has released paths (Holding restored).
+   * If OBS is disconnected, leave files for cleanWorkDir on the next worker start
+   * rather than racing Windows locks against an open Media Source.
+   */
+  private async safeCleanupFiles(paths: string[], holdingRestored: boolean) {
+    if (!holdingRestored || paths.length === 0) return
+    await cleanupFiles(paths)
+  }
+
+  /**
+   * Present one claimed item.
+   * outcome=completed (played_obs eligible) requires verified Content presentation
+   * AND confirmed Holding restore with blanked content sources. Command ack alone
+   * never implies YouTube broadcast.
    */
   async present(
     item: ClaimedItem,
@@ -296,7 +368,7 @@ export class ObsPresenter {
       this.invalidatePlayback()
       const holding = await this.attemptHolding(`abort:${outcome}`)
       holdingRestored = holding.restored
-      await cleanupFiles(cleanupPaths)
+      await this.safeCleanupFiles(cleanupPaths, holding.restored)
       return { outcome, error, holdingRestored }
     }
 
@@ -337,15 +409,18 @@ export class ObsPresenter {
 
       const holding = await this.attemptHolding('completed')
       holdingRestored = holding.restored
-      await cleanupFiles(cleanupPaths)
+      await this.safeCleanupFiles(cleanupPaths, holding.restored)
       if (!holding.restored) {
-        // Presentation completed but Holding could not be confirmed — still completed
-        // for the item, but surface the Holding issue for the worker health loop.
+        // Do NOT report completed / played_obs — Holding restore is required.
         this.lastError = holding.reason || 'Holding not restored after presentation'
-      } else {
-        this.lastError = null
+        return {
+          outcome: 'failed',
+          error: this.lastError.slice(0, 500),
+          holdingRestored: false,
+        }
       }
-      return { outcome: 'completed', error: null, holdingRestored }
+      this.lastError = null
+      return { outcome: 'completed', error: null, holdingRestored: true }
     } catch (err) {
       if (signal.aborted) return finishAbort(abortOutcome(signal.reason), null)
       const message = (err as Error).message || 'OBS presentation failed'
@@ -353,7 +428,7 @@ export class ObsPresenter {
       this.invalidatePlayback()
       const holding = await this.attemptHolding('failed')
       holdingRestored = holding.restored
-      await cleanupFiles(cleanupPaths)
+      await this.safeCleanupFiles(cleanupPaths, holding.restored)
       return { outcome: 'failed', error: message.slice(0, 500), holdingRestored }
     }
   }
@@ -364,6 +439,7 @@ export class ObsPresenter {
     await this.stopAndClearContent()
     if (!this.isCurrentGeneration(token)) return
 
+    // Background stays visible; only one of text/image/video is enabled.
     await this.setEnabled(scenes.content, sources.contentBg, true)
     await this.setEnabled(scenes.content, sources.text, false)
     await this.setEnabled(scenes.content, sources.image, false)
@@ -374,7 +450,7 @@ export class ObsPresenter {
       await this.client.call('SetInputSettings', {
         inputName,
         overlay: true,
-        inputSettings: { file: media.filePath, unload: false },
+        inputSettings: imageFileSettings(media.filePath),
       })
       await this.setEnabled(scenes.content, inputName, true)
       return
@@ -385,13 +461,7 @@ export class ObsPresenter {
     await this.client.call('SetInputSettings', {
       inputName: sources.video,
       overlay: true,
-      inputSettings: {
-        is_local_file: true,
-        local_file: media.filePath,
-        looping: false,
-        restart_on_activate: true,
-        clear_on_media_end: false,
-      },
+      inputSettings: mediaFileSettings(media.filePath),
     })
     await this.setEnabled(scenes.content, sources.video, true)
     await this.client.call('TriggerMediaInputAction', {

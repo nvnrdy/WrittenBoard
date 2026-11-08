@@ -106,6 +106,22 @@ describe('finish transitions', () => {
     expect(plan).toMatchObject({ owned: false, queueUpdate: null, submissionUpdate: null })
   })
 
+  it('C3 moderation revoke: worker finish is fenced after queue already cancelled', () => {
+    // Mirrors /api/moderation/review revoke: submission revoked + queue cancelled (merge)
+    // while the worker still holds a claim. finish(outcome=cancelled) must not overwrite.
+    const plan = planFinish({
+      ...base,
+      mode: 'obs',
+      outcome: 'cancelled',
+      queue: { exists: true, status: 'cancelled', claimId: 'c1', attempts: 1 },
+      submission: { exists: true, status: 'revoked' },
+    })
+    expect(plan.owned).toBe(false)
+    expect(plan.queueUpdate).toBeNull()
+    expect(plan.submissionUpdate).toBeNull()
+    expect(plan.aired).toBe(false)
+  })
+
   it('writes nothing when another claim owns the item', () => {
     expect(planFinish({ ...base, queue: { ...base.queue, claimId: 'other' } }).owned).toBe(false)
   })
