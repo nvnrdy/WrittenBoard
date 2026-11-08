@@ -455,7 +455,8 @@ describe('reporting UI, indexes, and docs', () => {
     expect(client).toContain('REPORT_RECEIVED_MESSAGE')
     expect(client).toContain('We do not confirm whether that submission exists')
     expect(client).toContain("if (phase === 'pending') return")
-    expect(client).toContain('Authorization')
+    expect(client).toContain('clientApiHeaders')
+    expect(read('lib/firebase/api-headers.ts')).toContain('Authorization')
     expect(client).not.toContain('storagePath')
   })
 

@@ -5,6 +5,7 @@ import { requireUser, isModerator } from '@/lib/firebase/server-auth'
 import { reportResolutionSchema } from '@/lib/validation'
 import { isReportDocId } from '@/lib/reports/ids'
 import { readJson, routeError } from '@/lib/reports/http'
+import { assertAppCheck } from '@/lib/firebase/app-check-policy'
 import { assertReportOrigin } from '@/lib/reports/origin'
 
 export const runtime = 'nodejs'
@@ -12,6 +13,7 @@ export const runtime = 'nodejs'
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     assertReportOrigin(req)
+    await assertAppCheck(req)
     const actor = await requireUser(req)
     if (!isModerator(actor)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 

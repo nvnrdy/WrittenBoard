@@ -37,8 +37,32 @@ describe('Firebase security regression checks', () => {
     expect(existsSync(resolve(process.cwd(), 'app/api/uploads/prepare/route.ts'))).toBe(true)
     const s = read('app/api/uploads/prepare/route.ts')
     expect(s).toContain('getSignedUrl')
+    expect(s).toContain('signedUploadRequest')
     expect(s).toContain('displayName')
     expect(s).toContain('count >= 3')
+    expect(s).toContain('guardUserRequest')
+  })
+
+  it('signed uploads pin an exact content-length because Storage rules do not see them', () => {
+    const policy = read('lib/media/upload-policy.ts')
+    expect(policy).toContain('x-goog-content-length-range')
+    expect(policy).toContain('Admin-signed URLs bypass Storage security rules')
+    const client = read('app/submit/client.tsx')
+    expect(client).toContain('headers: prepared.headers')
+    expect(read('storage.cors.json')).toContain('x-goog-content-length-range')
+  })
+
+  it('finalization and preview refuse paths the signer did not issue', () => {
+    const submissions = read('app/api/submissions/route.ts')
+    expect(submissions).toContain('assertOwnedPendingPath')
+    expect(submissions).toContain('assertFinalizedUpload')
+    expect(submissions).toContain('canonicalSubmissionMediaPath')
+    const preview = read('app/api/moderation/preview/route.ts')
+    expect(preview).toContain('isCanonicalSubmissionMediaPath')
+    expect(preview).toContain('responseType')
+    expect(read('app/api/moderation/review/route.ts')).toContain('isCanonicalSubmissionMediaPath')
+    expect(read('app/api/cleanup/media/route.ts')).toContain('isCanonicalSubmissionMediaPath')
+    expect(read('app/api/cleanup/media/route.ts')).toContain('timingSafeEqual')
   })
 
   it('submission route reserves the rate limit before calling moderation', () => {
@@ -101,6 +125,8 @@ describe('Firebase security regression checks', () => {
     expect(s).toContain('https://writtenboard.web.app')
     expect(s).toContain('https://accounts.google.com')
     expect(s).toMatch(/frame-src[^']*writtenboard\.firebaseapp\.com/)
+    expect(s).toContain('https://www.google.com/recaptcha/')
+    expect(s).toContain('https://firebaseappcheck.googleapis.com')
     expect(s).not.toContain("frame-src *")
     expect(s).not.toContain("Content-Security-Policy', value: ''")
   })

@@ -4,6 +4,7 @@
  */
 import { FieldValue, Timestamp } from 'firebase-admin/firestore'
 import { db, getBucket } from '../lib/firebase/admin'
+import { isCanonicalSubmissionMediaPath, isPendingUploadObjectName } from '../lib/media/upload-policy'
 
 async function main() {
   const bucket = getBucket()
@@ -17,7 +18,7 @@ async function main() {
   let deletedObjects = 0
   for (const doc of rejected.docs) {
     const path = doc.data().storagePath
-    if (path) {
+    if (isCanonicalSubmissionMediaPath(path, doc.id)) {
       await bucket.file(path).delete({ ignoreNotFound: true })
       deletedObjects++
       await doc.ref.update({ storagePath: null, mediaPurgedAt: FieldValue.serverTimestamp() })
@@ -29,7 +30,7 @@ async function main() {
   for (const file of pendingFiles) {
     const [meta] = await file.getMetadata()
     const created = new Date(meta.timeCreated || 0).getTime()
-    if (created && created < dayAgo) {
+      if (created && created < dayAgo && isPendingUploadObjectName(file.name)) {
       await file.delete({ ignoreNotFound: true })
       deletedObjects++
     }

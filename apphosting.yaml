@@ -26,3 +26,8 @@ env:
   - variable: FIREBASE_STORAGE_BUCKET
     value: writtenboard.firebasestorage.app
     availability: [BUILD, RUNTIME]
+  # off until App Check is enabled in the console and a submit/sign-in is verified.
+  # Public launch should change this to enforce. Unknown values fail closed.
+  - variable: APP_CHECK_MODE
+    value: "off"
+    availability: [RUNTIME]

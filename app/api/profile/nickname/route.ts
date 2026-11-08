@@ -2,12 +2,14 @@ import { NextResponse } from 'next/server'
 import { FieldValue, Timestamp } from 'firebase-admin/firestore'
 import { db } from '@/lib/firebase/admin'
 import { requireUser } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
 import { nicknameSchema } from '@/lib/validation'
 
 export const runtime = 'nodejs'
 
 export async function POST(req: Request) {
   try {
+    await guardUserRequest(req)
     const user = await requireUser(req)
     const body = await req.json()
     const parsed = nicknameSchema.safeParse(body?.display_name)

@@ -16,7 +16,7 @@ WrittenBoard airs moderated queue items with the broadcast worker (`workers/broa
 
 `record`, `rtmp` and `obs` need **ffmpeg 5.1 or newer, built with the drawtext filter** (standard Windows/macOS/Linux builds include it), plus a readable font (`BROADCAST_FONT_FILE`). The worker checks both at startup. Set `FFMPEG_PATH` if ffmpeg is not on `PATH`. In `obs` mode, ffmpeg prepares local files for OBS. It does not stream.
 
-The worker reads its settings from the process environment only. It does **not** load `.env.local`, so export variables in the shell or container that runs it. It also needs Firebase Admin access to Firestore and Storage (Application Default Credentials or the `FIREBASE_*` variables in `.env.example`).
+The worker reads its settings from the process environment only. It does **not** load `.env.local`, so export variables in the shell or container that runs it. It also needs Firebase Admin access to Firestore and Storage (Application Default Credentials or the `FIREBASE_*` variables in `.env.example`). Client Storage rules deny all access; the worker does not use those rules. Browser uploads are a separate signed-URL path described in [docs/cleanup-and-trust.md](cleanup-and-trust.md).
 
 On Windows PowerShell, set variables before the command instead of inline:
 
