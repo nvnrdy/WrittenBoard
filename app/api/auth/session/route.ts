@@ -6,6 +6,7 @@ import {
   assertSameOrigin,
   currentUser,
   logAuthReject,
+  sessionCookieSecure,
   type AuthRejectReason,
 } from '@/lib/firebase/server-auth'
 
@@ -43,7 +44,7 @@ export async function POST(req: Request) {
       const response = NextResponse.json({ ok: true, uid: decoded.uid })
       response.cookies.set(SESSION_COOKIE, cookie, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: sessionCookieSecure(process.env.NODE_ENV, req.headers.get('origin'), process.env),
         sameSite: 'lax',
         path: '/',
         maxAge: 5 * 24 * 60 * 60,
@@ -82,7 +83,7 @@ export async function DELETE(req: Request) {
     const response = NextResponse.json({ ok: true })
     response.cookies.set(SESSION_COOKIE, '', {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      secure: sessionCookieSecure(process.env.NODE_ENV, req.headers.get('origin'), process.env),
       sameSite: 'lax',
       path: '/',
       maxAge: 0,

@@ -1,8 +1,9 @@
 'use client'
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { firebaseClient } from '@/lib/firebase/client'
-import { clientApiHeaders } from '@/lib/firebase/api-headers'
+import { firebaseAuthReady } from '@/lib/firebase/client'
+import { appCheckHeader, clientApiHeaders } from '@/lib/firebase/api-headers'
+import { EMULATOR_UPLOAD_TRANSPORT, GCS_V4_TRANSPORT } from '@/lib/firebase/emulator-gate'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
@@ -47,7 +48,7 @@ export default function SubmitClient({ isStaff }: { isStaff?: boolean }) {
   }
 
   async function authHeaders() {
-    const user = firebaseClient().auth.currentUser
+    const user = (await firebaseAuthReady()).currentUser
     if (!user) throw new Error('Please sign in again')
     const token = await user.getIdToken()
     return clientApiHeaders(token)
@@ -81,8 +82,30 @@ export default function SubmitClient({ isStaff }: { isStaff?: boolean }) {
         if (!prepare.ok) throw new Error(prepared.error || 'Could not prepare upload')
 
         setProgress('Uploading private media...')
-        const put = await fetch(prepared.uploadUrl, { method: 'PUT', headers: prepared.headers, body: file })
-        if (!put.ok) throw new Error('Upload failed')
+        if (prepared.transport === EMULATOR_UPLOAD_TRANSPORT) {
+          const target = new URL(prepared.uploadUrl, window.location.origin)
+          if (target.origin !== window.location.origin || target.pathname !== '/api/uploads/emulator-put') {
+            throw new Error('Upload failed')
+          }
+          const token = await (await firebaseAuthReady()).currentUser?.getIdToken()
+          if (!token) throw new Error('Please sign in again')
+          const put = await fetch(target.toString(), {
+            method: 'PUT',
+            redirect: 'error',
+            headers: {
+              ...(await appCheckHeader()),
+              Authorization: `Bearer ${token}`,
+              ...prepared.headers,
+            },
+            body: file,
+          })
+          if (!put.ok) throw new Error('Upload failed')
+        } else if (prepared.transport === GCS_V4_TRANSPORT || prepared.transport == null) {
+          const put = await fetch(prepared.uploadUrl, { method: 'PUT', headers: prepared.headers, body: file })
+          if (!put.ok) throw new Error('Upload failed')
+        } else {
+          throw new Error('Upload failed')
+        }
         body.storagePath = prepared.storagePath
       }
 

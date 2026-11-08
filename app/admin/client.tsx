@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { firebaseClient } from '@/lib/firebase/client'
+import { firebaseAuthReady } from '@/lib/firebase/client'
 import { clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
@@ -66,7 +66,7 @@ export default function AdminClient({
   useEffect(() => { void initAppCheck() }, [])
 
   async function call(path: string, body: Record<string, unknown>) {
-    const token = await firebaseClient().auth.currentUser?.getIdToken()
+    const token = await (await firebaseAuthReady()).currentUser?.getIdToken()
     if (!token) throw new Error('Sign in again to continue')
     const r = await fetch(path, {
       method: 'POST',

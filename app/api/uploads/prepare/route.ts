@@ -4,6 +4,12 @@ import { randomUUID } from 'node:crypto'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser } from '@/lib/firebase/server-auth'
 import { guardUserRequest } from '@/lib/firebase/request-guards'
+import {
+  EMULATOR_UPLOAD_TRANSPORT,
+  GCS_V4_TRANSPORT,
+  demoLoopbackEmulatorGate,
+  loopbackRequestOrigin,
+} from '@/lib/firebase/emulator-gate'
 import { isSafeActorUid } from '@/lib/reports/ids'
 import {
   pendingObjectPath,
@@ -79,11 +85,35 @@ export async function POST(req: Request) {
     const objectPath = pendingObjectPath(user.uid, randomUUID(), upload.extension)
     const expires = Date.now() + UPLOAD_URL_TTL_MS
     const signed = signedUploadRequest(upload.contentType, upload.size, expires)
-    const [uploadUrl] = await getBucket().file(objectPath).getSignedUrl(signed.options)
+    // V4 signing stays the production path. The emulator transport is a separate
+    // loopback receiver and is never a stand-in for a GCS signed URL.
+    const gate = demoLoopbackEmulatorGate(process.env)
+    let uploadUrl: string
+    let transport: typeof GCS_V4_TRANSPORT | typeof EMULATOR_UPLOAD_TRANSPORT
+    if (gate.ok) {
+      const origin = loopbackRequestOrigin(req)
+      if (!origin) throw new Error('Could not prepare upload')
+      const grantId = randomUUID()
+      await db.collection('emulator_upload_grants').doc(grantId).set({
+        uid: user.uid,
+        storagePath: objectPath,
+        contentType: upload.contentType,
+        size: upload.size,
+        kind: upload.kind,
+        expiresAtMs: expires,
+      })
+      uploadUrl = `${origin}/api/uploads/emulator-put?grant=${grantId}`
+      transport = EMULATOR_UPLOAD_TRANSPORT
+    } else {
+      const [signedUrl] = await getBucket().file(objectPath).getSignedUrl(signed.options)
+      uploadUrl = signedUrl
+      transport = GCS_V4_TRANSPORT
+    }
 
     uploadReserved = false
     return NextResponse.json({
       ok: true,
+      transport,
       storagePath: objectPath,
       uploadUrl,
       headers: signed.headers,

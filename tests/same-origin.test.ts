@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assertSameOrigin, getAllowedOrigins } from '@/lib/firebase/server-auth'
+import { assertSameOrigin, getAllowedOrigins, sessionCookieSecure } from '@/lib/firebase/server-auth'
+import type { EmulatorEnv } from '@/lib/firebase/emulator-gate'
 
 function req(origin: string | null, url = 'http://127.0.0.1:8080/api/auth/session', host?: string) {
   const headers = new Headers()
@@ -68,6 +69,46 @@ describe('assertSameOrigin (App Hosting CSRF)', () => {
   it('accepts extra origins from ALLOWED_ORIGINS', () => {
     vi.stubEnv('ALLOWED_ORIGINS', 'https://staging.example.com')
     expect(() => assertSameOrigin(req('https://staging.example.com', 'http://127.0.0.1/api/auth/session'))).not.toThrow()
+  })
+
+  it('rejects plain HTTP in production unless the demo loopback gate is open', () => {
+    const loopback = 'http://127.0.0.1:3117'
+    const closed: EmulatorEnv = { NODE_ENV: 'production', ALLOWED_ORIGINS: loopback }
+    try {
+      assertSameOrigin(req(loopback), closed)
+      expect.fail('expected throw')
+    } catch (e: unknown) {
+      expect((e as { reason?: string }).reason).toBe('origin_insecure')
+    }
+
+    const open: EmulatorEnv = {
+      ...closed,
+      FIREBASE_PROJECT_ID: 'demo-writtenboard',
+      GCLOUD_PROJECT: 'demo-writtenboard',
+      GOOGLE_CLOUD_PROJECT: 'demo-writtenboard',
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'demo-writtenboard',
+      FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
+      FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
+      FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199',
+      FIREBASE_STORAGE_BUCKET: 'demo-writtenboard.appspot.com',
+      NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: 'demo-writtenboard.appspot.com',
+    }
+    expect(() => assertSameOrigin(req(loopback), open)).not.toThrow()
+    expect(() => assertSameOrigin(req('https://writtenboard.com'), { NODE_ENV: 'production' })).not.toThrow()
+    try {
+      assertSameOrigin(req('https://evil.example'), open)
+      expect.fail('expected throw')
+    } catch (e: unknown) {
+      expect((e as { reason?: string }).reason).toBe('origin_not_allowed')
+    }
+    try {
+      assertSameOrigin(req('http://10.0.0.8:3117'), { ...open, ALLOWED_ORIGINS: 'http://10.0.0.8:3117' })
+      expect.fail('expected throw')
+    } catch (e: unknown) {
+      expect((e as { reason?: string }).reason).toBe('origin_insecure')
+    }
+    expect(sessionCookieSecure('production', loopback, open)).toBe(false)
+    expect(sessionCookieSecure('production', loopback, closed)).toBe(true)
   })
 })
 
