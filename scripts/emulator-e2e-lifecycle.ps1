@@ -9,6 +9,7 @@
   - Forces BROADCAST_MODE=dry-run and unsets YouTube, RTMP, OBS, and record targets
   - Does NOT load .env.local / .firebaserc values into the script environment
   - Rebuilds Next with public synthetic demo web config and the loopback Auth emulator opt-in
+  - Set WRITTENBOARD_REUSE_NEXT_BUILD=1 to keep an existing build after that same public config
   - Starts emulators with firebase emulators:exec and shuts them down with the script
   - The node harness starts next start only for API and browser checks, then taskkills it
   - Does not deploy, push, start the broadcast worker, or open a real OBS/RTMP socket
@@ -87,14 +88,24 @@ foreach ($name in @(
 }
 
 $nextDir = Join-Path $root '.next'
-if (Test-Path -LiteralPath $nextDir) {
-  Remove-Item -LiteralPath $nextDir -Recurse -Force
-}
-Write-Host 'Building with public synthetic demo config (no private key, Auth emulator opt-in):' -ForegroundColor Cyan
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw "npm run build failed ($LASTEXITCODE)" }
-if (-not (Test-Path -LiteralPath (Join-Path $root '.next\BUILD_ID'))) {
-  throw 'Production build is missing after npm run build.'
+$reuseBuild = $env:WRITTENBOARD_REUSE_NEXT_BUILD -eq '1'
+if ($reuseBuild) {
+  Write-Host 'Reusing the existing production build (WRITTENBOARD_REUSE_NEXT_BUILD=1).' -ForegroundColor Cyan
+  if (-not (Test-Path -LiteralPath (Join-Path $nextDir 'BUILD_ID'))) {
+    throw 'Refusing to reuse: .next\BUILD_ID is missing. Run npm run build with the synthetic demo config first.'
+  }
+  npx.cmd tsx scripts/assert-synthetic-demo-build.ts
+  if ($LASTEXITCODE -ne 0) { throw "synthetic demo build check failed ($LASTEXITCODE)" }
+} else {
+  if (Test-Path -LiteralPath $nextDir) {
+    Remove-Item -LiteralPath $nextDir -Recurse -Force
+  }
+  Write-Host 'Building with public synthetic demo config (no private key, Auth emulator opt-in):' -ForegroundColor Cyan
+  npm.cmd run build
+  if ($LASTEXITCODE -ne 0) { throw "npm run build failed ($LASTEXITCODE)" }
+  if (-not (Test-Path -LiteralPath (Join-Path $root '.next\BUILD_ID'))) {
+    throw 'Production build is missing after npm run build.'
+  }
 }
 
 foreach ($port in 8080, 9099, 9199, 4000, 4400, 3117) {
