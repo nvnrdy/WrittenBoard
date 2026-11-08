@@ -84,6 +84,8 @@ describe('emulator-run-broadcast guard', () => {
     expect(ps1).toContain('FIREBASE_PROJECT_ID')
     expect(ps1).toContain('demo-writtenboard')
     expect(ps1).toContain('127.0.0.1:8080')
+    expect(ps1).toContain('FIREBASE_AUTH_EMULATOR_HOST')
+    expect(ps1).toContain('127.0.0.1:9099')
     expect(ps1).toContain('127.0.0.1:9199')
     expect(ps1).toContain('BROADCAST_MODE = $ExpectedMode')
     expect(ps1).toMatch(/emulator-record-\$stamp\.flv|emulator-record-.*\.flv/)
@@ -95,6 +97,14 @@ describe('emulator-run-broadcast guard', () => {
     expect(ps1).toContain('workers\\broadcast-worker.ts')
     expect(ps1).toMatch(/Does NOT load or modify \.env\.local/)
     expect(ps1).not.toMatch(/Get-Content.*\.env\.local|dotenv|bootstrap-admin-env/)
+  })
+
+  it('requires the worker to validate the environment before importing Admin', () => {
+    const worker = read('workers/broadcast-worker.ts')
+    const gate = worker.indexOf('assertWorkerMayStart(')
+    const runtimeImport = worker.indexOf("await import('../lib/firebase/admin')")
+    expect(gate).toBeGreaterThan(-1)
+    expect(runtimeImport).toBeGreaterThan(gate)
   })
 
   it('refuses rtmp / missing record file before starting worker', () => {

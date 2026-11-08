@@ -6,8 +6,8 @@
 .DESCRIPTION
   Hard-isolates the process from production:
   - Forces project demo-writtenboard
-  - Forces Firestore emulator 127.0.0.1:8080
-  - Forces Storage emulator 127.0.0.1:9199
+  - Forces Firestore emulator 127.0.0.1:8080, Auth emulator 127.0.0.1:9099, and Storage emulator 127.0.0.1:9199
+  - Auth host is set so Admin cannot fall through to production Auth. The Auth emulator does not have to be running.
   - Unsets service-account / ADC credential env vars for this process only
   - Does NOT read or modify .env.local or .firebaserc
 
@@ -20,6 +20,7 @@ $ErrorActionPreference = 'Stop'
 
 $ExpectedProject = 'demo-writtenboard'
 $ExpectedFirestore = '127.0.0.1:8080'
+$ExpectedAuth = '127.0.0.1:9099'
 $ExpectedStorage = '127.0.0.1:9199'
 $ExpectedBucket = 'demo-writtenboard.appspot.com'
 
@@ -38,6 +39,7 @@ $env:GCLOUD_PROJECT = $ExpectedProject
 $env:FIREBASE_PROJECT_ID = $ExpectedProject
 $env:GOOGLE_CLOUD_PROJECT = $ExpectedProject
 $env:FIRESTORE_EMULATOR_HOST = $ExpectedFirestore
+$env:FIREBASE_AUTH_EMULATOR_HOST = $ExpectedAuth
 $env:FIREBASE_STORAGE_EMULATOR_HOST = $ExpectedStorage
 $env:FIREBASE_STORAGE_BUCKET = $ExpectedBucket
 $env:NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET = $ExpectedBucket
@@ -55,6 +57,7 @@ foreach ($name in @(
 Assert-ExactEnv 'FIREBASE_PROJECT_ID' $ExpectedProject
 Assert-ExactEnv 'GCLOUD_PROJECT' $ExpectedProject
 Assert-ExactEnv 'FIRESTORE_EMULATOR_HOST' $ExpectedFirestore
+Assert-ExactEnv 'FIREBASE_AUTH_EMULATOR_HOST' $ExpectedAuth
 Assert-ExactEnv 'FIREBASE_STORAGE_EMULATOR_HOST' $ExpectedStorage
 
 if ($env:FIREBASE_PROJECT_ID -eq 'writtenboard' -or $env:GCLOUD_PROJECT -eq 'writtenboard') {

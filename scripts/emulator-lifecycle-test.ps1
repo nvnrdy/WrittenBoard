@@ -6,7 +6,8 @@
 .DESCRIPTION
   Hard isolation for THIS process:
   - Forces project demo-writtenboard
-  - Forces Firestore 127.0.0.1:8080 and Storage 127.0.0.1:9199
+  - Forces Firestore 127.0.0.1:8080, Auth 127.0.0.1:9099, and Storage 127.0.0.1:9199
+  - Auth host is set so Admin cannot fall through to production Auth. The Auth emulator does not have to be running.
   - Unsets service-account keys, ADC path, YouTube/RTMP settings
   - Forces BROADCAST_MODE=dry-run (no ffmpeg recording, no RTMP)
   - Does NOT load .env.local / .firebaserc
@@ -20,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 
 $ExpectedProject = 'demo-writtenboard'
 $ExpectedFirestore = '127.0.0.1:8080'
+$ExpectedAuth = '127.0.0.1:9099'
 $ExpectedStorage = '127.0.0.1:9199'
 $ExpectedBucket = 'demo-writtenboard.appspot.com'
 $ExpectedMode = 'dry-run'
@@ -65,6 +67,7 @@ $env:GOOGLE_CLOUD_PROJECT = $ExpectedProject
 $env:FIREBASE_PROJECT_ID = $ExpectedProject
 $env:NEXT_PUBLIC_FIREBASE_PROJECT_ID = $ExpectedProject
 $env:FIRESTORE_EMULATOR_HOST = $ExpectedFirestore
+$env:FIREBASE_AUTH_EMULATOR_HOST = $ExpectedAuth
 $env:FIREBASE_STORAGE_EMULATOR_HOST = $ExpectedStorage
 $env:FIREBASE_STORAGE_BUCKET = $ExpectedBucket
 $env:NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET = $ExpectedBucket
@@ -88,6 +91,7 @@ foreach ($name in @(
 Assert-ExactEnv 'FIREBASE_PROJECT_ID' $ExpectedProject
 Assert-ExactEnv 'NEXT_PUBLIC_FIREBASE_PROJECT_ID' $ExpectedProject
 Assert-ExactEnv 'FIRESTORE_EMULATOR_HOST' $ExpectedFirestore
+Assert-ExactEnv 'FIREBASE_AUTH_EMULATOR_HOST' $ExpectedAuth
 Assert-ExactEnv 'FIREBASE_STORAGE_EMULATOR_HOST' $ExpectedStorage
 Assert-ExactEnv 'BROADCAST_MODE' $ExpectedMode
 

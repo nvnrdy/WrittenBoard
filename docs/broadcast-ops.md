@@ -39,7 +39,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.
 - **Crash recovery.** When a worker takes over, any item left `playing` is requeued (`recovered_after_worker_crash`), or marked `failed` (`failed_after_worker_crash`) if it has already used `BROADCAST_MAX_ATTEMPTS`. Failed items retry with backoff (30 s, doubling, max 10 min) and are marked `failed` after `BROADCAST_MAX_ATTEMPTS` (3), or immediately if the submission is no longer approved.
-- **Health.** If `PORT` is set, `GET /` returns JSON with `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `encoder-down`, `stopping`), `leaseHeld`, `onAir`, `stopReason` and `encoderUp` (`true`/`false` while the encoder loop is running, `null` in `obs` and before that loop), plus `obsConnected` and `holdingRestored` (only meaningful in `obs` mode). `encoder-down` means RTMP is waiting to reconnect and is not claiming.
+- **Health.** If `PORT` is set, `GET /` returns JSON with `ok`, `alert`, `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `encoder-down`, `stopping`), `leaseHeld`, `onAir`, and `encoderUp` (`true`/`false` while the encoder loop is running, `null` in `obs` and before that loop), plus `obsConnected` and `holdingRestored`. The body does not include `stopReason`. HTTP 200 means the process should stay up. `alert: encoder-down` means RTMP is waiting to reconnect and is not claiming; that is still HTTP 200 so a platform health check does not kill the reconnect. HTTP 503 is reserved for `stopping`. The app's `GET /api/health` is a separate config probe and does not open Firebase.
 
 The encoder settings above apply to `record` and `rtmp`. `obs` mode has no encoder. Record mode does not reconnect: a file-encoder failure stops the worker. See the next section for what `broadcast` means.
 
@@ -224,6 +224,8 @@ The worker is a long-running process, not part of App Hosting. Run exactly one a
 
 **Recommended: a small Compute Engine VM (e2-medium) running the container**
 
+Do not run these commands from a task workspace. They are the later owner steps.
+
 ```bash
 # Build and push (from the repo root)
 gcloud artifacts repositories create writtenboard --repository-format=docker --location=asia-southeast1
@@ -234,7 +236,14 @@ docker push asia-southeast1-docker.pkg.dev/writtenboard/writtenboard/worker:late
 printf '%s' "<stream key>" | gcloud secrets create youtube-stream-key --data-file=-
 ```
 
-Run the container with `--restart=always`. Pass `BROADCAST_MODE=rtmp` and `YOUTUBE_STREAM_KEY` (fetched from Secret Manager at boot). Use a service account that has:
+Run the container with `--restart=always`. Pass `BROADCAST_MODE`, the Firebase project id, and the storage bucket in the container environment. Do not bake `WRITTENBOARD_CONFIRM_PRODUCTION` or the stream key into the image. The worker checks that flag before it imports Firebase Admin:
+
+- `demo-writtenboard` with all three emulator hosts on `127.0.0.1` may run `dry-run`, `record`, or `obs`. It refuses `rtmp`.
+- A staging project needs `WRITTENBOARD_ENV=staging`. `dry-run` is allowed. `record` and `obs` also need `WRITTENBOARD_CONFIRM_PRODUCTION=worker`.
+- Production `writtenboard` needs `WRITTENBOARD_CONFIRM_PRODUCTION=worker` before dry-run, record, or obs. `rtmp` needs `WRITTENBOARD_CONFIRM_PRODUCTION=worker-rtmp` and is an owner-operated livestream, not a task-workspace command.
+- A partial emulator host list, a demo project without emulator hosts, or production credentials next to emulator hosts is refused before any client is created.
+
+Until the confirm flag is present, a production container exits and a restart policy will keep restarting it. That is the fail-closed behavior. Pass `YOUTUBE_STREAM_KEY` from Secret Manager only for an owner-operated `rtmp` start. Use a service account that has:
 
 - `roles/datastore.user`
 - `roles/storage.objectViewer` on the media bucket
@@ -281,3 +290,36 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not `ws://`/`wss://` on loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, when scenes or sources are missing, when `WB Video` is not muted, when content paths are not blank, when Holding cannot be confirmed, or when OBS streaming or recording is already active. It checks streaming and recording again before every claim. `played_obs` requires Holding to be restored; otherwise the item fails and staged files are kept until the next start. Shutdown restores Holding when OBS is still connected, then releases the lease. There is no automatic OBS reconnect.
 - The stream key is removed from logged ffmpeg output, and the OBS WebSocket password from logged OBS and ffmpeg messages.
 - Dry-run, record and obs modes never write a `broadcast` result. Dry-run writes `played_dry_run` (submission status `broadcast_dry_run`). Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status (only `lastBroadcastResult`).
+
+## Backup and recovery
+
+These steps are for a later owner. Nothing in this repository creates a production backup, contacts production, or deploys. `npm run ops:preflight` only reads local files and the process environment.
+
+`GET /api/health` reports `classification` (`production`, `staging`, `emulator`, `unconfigured`, or `unsafe`) and returns 503 when the process would be unsafe to use. It does not open Firebase. The worker health endpoint is separate and is described above.
+
+### Database and media consistency
+
+Submission status is the source of truth. Cleanup may delete only `submissions/{id}/original` for a `rejected` or `revoked` row older than 30 days, and only a `pending-uploads/{uid}/{uuid}.{ext}` object older than 24 hours. Non-canonical `storagePath` values are retained for review (`retainedNonCanonical`). Cleanup does not delete the submission document. It deletes the object first and only then sets `storagePath` to null with `mediaPurgedAt`. A later live run repairs a delete that succeeded but did not clear the path, because a missing object is ignored. Run a dry-run and compare `wouldDelete` with `retainedNonCanonical` before any live delete.
+
+### Revocation and audit preservation
+
+Preserve revoked submission status, `audit_logs` entries, and queue rows already marked `revoked`. Do not restore a revoked submission to `approved` from a backup, and do not delete `audit_logs` to make a rollback look clean. If media is already gone and status is not revoked, leave it off air and have staff review it. If status is revoked and the canonical object remains, purge only that object and keep the audit entry.
+
+### Leases
+
+Preserve `system/broadcast_worker` lease fencing and `playing` rows until `recoverOrphans` requeues them. Do not delete the lease document to force a second worker on air, and do not mark a recovered row `broadcast`. Stop every worker, wait for `BROADCAST_LEASE_TTL_MS`, then start one dry-run worker. Crash recovery requeues a playing item or fails it after `BROADCAST_MAX_ATTEMPTS`. A revoked row stays revoked.
+
+### Retained staged media
+
+Preserve `pending-uploads` younger than 24 hours, `workers/.work` recordings whose names start with `record-`, and staged obs files when Holding was not restored. Do not mark `played_obs` when Holding was not restored. Do not delete pending objects that fail the object-name check. The next worker start removes `item-`, `txt-`, and `obs-` scratch files only.
+
+### Rollback compatibility
+
+Preserve Firestore rules that deny client writes, revocation fencing in the worker, and the `played_obs` versus `broadcast` distinction. Do not deploy rules that allow client writes. Do not roll a worker back onto a revision that can mark `broadcast` without local delivery. Roll the app and the worker back separately. Leave indexes and deny-all client rules in place. After either rollback, dry-run one approved text item and confirm a revoked item is not requeued.
+
+### Deployment safeguards
+
+- `.firebaserc` defaults to `demo-writtenboard`. Production is an alias named `production`, not the default. Pass `--project` explicitly. Do not deploy from a task workspace.
+- `apphosting.yaml` sets `WRITTENBOARD_RUNTIME=app-hosting` and `CLEANUP_FORCE_DRY_RUN=1`. It must not contain a service account key or `WRITTENBOARD_CONFIRM_PRODUCTION`.
+- CI runs `npm run ops:preflight -- --ci` and must not hold Admin credentials, a cleanup secret, a stream key, or a confirm flag.
+- Cleanup scheduling for later owner execution is `config/cleanup-scheduler.example.json` and the procedure in `docs/cleanup-and-trust.md`. The example stays paused, on `<staging-project>`, with `dryRun=1`.

@@ -47,6 +47,8 @@ describe('emulator lifecycle guard', () => {
     const ps1 = readFileSync(resolve(process.cwd(), 'scripts/emulator-lifecycle-test.ps1'), 'utf8')
     expect(ps1).toContain('demo-writtenboard')
     expect(ps1).toContain('127.0.0.1:8080')
+    expect(ps1).toContain('FIREBASE_AUTH_EMULATOR_HOST')
+    expect(ps1).toContain('127.0.0.1:9099')
     expect(ps1).toContain('127.0.0.1:9199')
     expect(ps1).toContain("BROADCAST_MODE = $ExpectedMode")
     expect(ps1).toContain('dry-run')

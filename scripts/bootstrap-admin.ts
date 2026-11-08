@@ -7,9 +7,11 @@ import {
   loadLocalEnv,
   requireBootstrapAdminUid,
 } from './bootstrap-admin-env'
+import { assertBootstrapMayStart } from '../lib/ops/safeguards'
 
 loadLocalEnv()
 const projectId = assertWrittenboardProject()
+assertBootstrapMayStart(process.env)
 const uid = requireBootstrapAdminUid()
 
 async function main() {
