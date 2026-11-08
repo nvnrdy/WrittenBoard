@@ -70,7 +70,7 @@ The default mode is `dry-run`. The worker reads the process environment only (no
 
 `obs` mode needs OBS Studio 28+ on the same machine, with the WebSocket server on port 4455 with authentication, and the `WB Holding` / `WB Content` scenes and `WB …` sources already created. `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` must be unset. Completed items are recorded as `played_obs`, not `broadcast`. The worker stops (exit code 1) if OBS disconnects or it cannot confirm the Holding scene.
 
-One worker runs at a time (Firestore lease, others wait as standby). Revoke, Skip and Pause take effect on air immediately, and only `rtmp` mode marks items `broadcast`. For 24/7 `rtmp` hosting use `workers/Dockerfile`. See [docs/broadcast-ops.md](docs/broadcast-ops.md) for the OBS scene contract, variables, completion semantics and troubleshooting.
+One worker runs at a time (Firestore lease, others wait as standby). Revoke, Skip and Pause take effect on air immediately, and only `rtmp` mode marks items `broadcast`. That status means every frame was accepted by one local ffmpeg process. It does not by itself show that a viewer received the item. For 24/7 `rtmp` hosting use `workers/Dockerfile`. See [docs/broadcast-ops.md](docs/broadcast-ops.md) for the OBS scene contract, RTMP delivery rules, variables and troubleshooting.
 
 ## Media cleanup
 - Admin button or `POST /api/cleanup/media` with staff auth

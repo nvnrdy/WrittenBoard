@@ -7,8 +7,8 @@ WrittenBoard airs moderated queue items with the broadcast worker (`workers/broa
 | Mode | Command | What it does |
 |------|---------|--------------|
 | `dry-run` (default) | `BROADCAST_MODE=dry-run npm run worker:dev` | Full queue logic, no ffmpeg. Marks items `played_dry_run` / `broadcast_dry_run`. Never claims YouTube playback. |
-| `record` | `BROADCAST_MODE=record npm run worker:dev` | Renders the real stream into `workers/.work/record-*.flv` (or `BROADCAST_RECORD_FILE`). Use it to check what viewers will see. Submissions are not marked broadcast. |
-| `rtmp` | `BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=… npm run worker:dev` | Streams continuously to YouTube Live. Marks items `broadcast` only after they finish on air. |
+| `record` | `BROADCAST_MODE=record npm run worker:dev` | Renders the real stream into `workers/.work/record-*.flv` (or `BROADCAST_RECORD_FILE`). Use it to check what viewers will see. Submissions are not marked broadcast. `played_record` requires the same local frame acceptance as RTMP. |
+| `rtmp` | `BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=… npm run worker:dev` | Streams continuously to YouTube Live. Marks items `broadcast` only after local encoder delivery is proven (see [RTMP delivery](#rtmp-delivery-and-completion)). |
 | `obs` | `BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD=… npm run worker:dev` | Switches scenes and sources in OBS Studio on the same machine. OBS owns the YouTube connection. Completed items get the queue result `played_obs`. They are **never** marked `broadcast`. See [OBS mode](#obs-mode-broadcast_modeobs). |
 | Manual OBS (not a worker mode) | YouTube Studio + OBS | A person runs OBS by hand. Keep the worker stopped or in `dry-run`. See the [manual OBS checklist](#manual-obs-checklist-worker-not-driving-obs). |
 
@@ -26,7 +26,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
 
 ## How the worker behaves
 
-- **One continuous stream.** One ffmpeg encoder holds the YouTube connection for the whole session. Items are fed into it frame by frame, and an idle slate shows between items, so the stream never drops between submissions. Output is 1280×720 at 30 fps (`BROADCAST_FPS`), H.264 at 2.5 Mbps (`BROADCAST_VIDEO_KBPS`), 2-second keyframes, and a silent AAC audio track.
+- **One encoder session.** One ffmpeg process feeds YouTube for the session. Items are written into it frame by frame, and an idle slate shows between items. If that process dies, RTMP mode starts a new one with backoff (1 s, doubling, capped at 30 s) and does not claim items until the new process is accepting frames. Output is 1280×720 at 30 fps (`BROADCAST_FPS`), H.264 at 2.5 Mbps (`BROADCAST_VIDEO_KBPS`), 2-second keyframes, and a silent AAC audio track.
 - **What airs:**
   - Text appears on a WrittenBoard card with `@nickname`, auto-sized to fit and wrapped.
   - Images are letterboxed.
@@ -39,9 +39,42 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.
 - **Crash recovery.** When a worker takes over, any item left `playing` is requeued (`recovered_after_worker_crash`), or marked `failed` (`failed_after_worker_crash`) if it has already used `BROADCAST_MAX_ATTEMPTS`. Failed items retry with backoff (30 s, doubling, max 10 min) and are marked `failed` after `BROADCAST_MAX_ATTEMPTS` (3), or immediately if the submission is no longer approved.
-- **Health.** If `PORT` is set, `GET /` returns JSON with `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `stopping`), `leaseHeld`, `onAir` and `stopReason`, plus `obsConnected` and `holdingRestored` (only meaningful in `obs` mode).
+- **Health.** If `PORT` is set, `GET /` returns JSON with `mode`, `phase` (`starting`, `standby`, `idle`, `paused`, `playing`, `encoder-down`, `stopping`), `leaseHeld`, `onAir`, `stopReason` and `encoderUp` (`true`/`false` while the encoder loop is running, `null` in `obs` and before that loop), plus `obsConnected` and `holdingRestored` (only meaningful in `obs` mode). `encoder-down` means RTMP is waiting to reconnect and is not claiming.
 
-The continuous stream and encoder settings above apply to `record` and `rtmp`. `obs` mode has no encoder. See the next section.
+The encoder settings above apply to `record` and `rtmp`. `obs` mode has no encoder. Record mode does not reconnect: a file-encoder failure stops the worker. See the next section for what `broadcast` means.
+
+## RTMP delivery and completion
+
+`status: broadcast` on a submission means the worker proved **local encoder delivery** for that item. It does not mean YouTube acknowledged the RTMP session, and it does not mean a viewer received or watched the item. The worker cannot see the far side of the connection.
+
+### Local delivery evidence
+
+An item is proven only when all of these are true at the moment the result is saved:
+
+- The frame source ran to its end. Skip, revoke, reject, pause, shutdown and lease loss abort the item first.
+- Every frame that source produced was queued on ffmpeg's stdin. `write` accepted the bytes. Frames dropped because the process was down, still spawning, stopping, or over the stdin backpressure limit are not accepted.
+- Those frames all belong to one encoder **generation** (one ffmpeg process). A reconnect starts a new generation. Frames split across two processes are not a complete delivery, including when the process dies between frames or on the last frame.
+- That generation was still healthy: process alive, stdin writable, no stdin error, and not the target of a stale exit from an older process.
+- This worker still owned the claim (`playing` with the same claim id), and the submission was still `approved`.
+
+The queue row is then `status: played`, `result: broadcast`. The submission, only if it is still `approved`, becomes `status: broadcast`.
+
+`record` uses the same frame rule for `played_record`. It still does not change the submission status to `broadcast`. A failed file encoder does not restart against the same FLV. `dry-run` has no encoder and still writes `played_dry_run` / `broadcast_dry_run`. `obs` still writes `played_obs` and never writes `broadcast`.
+
+### When delivery is not proven
+
+| Situation | Item | Encoder |
+|-----------|--------|---------|
+| Spawn failure, unexpected exit, stdin error, or the process is down for the whole item | `failed`. Requeued with backoff (30 s, doubling, max 10 min). After `BROADCAST_MAX_ATTEMPTS` (3), queue `failed`. Submission stays `approved` unless it was revoked. | RTMP reconnects with backoff from 1 s, doubling, capped at 30 s, for the life of the worker. A process that stayed up longer than 60 s resets the next delay to 1 s. |
+| Frames accepted, then the process dies or reconnects mid-item, or the last frame is refused (backpressure or stdin error) | Same `failed` retry. Already-queued bytes on the dead process are not treated as a finished item. | New generation after backoff. The next attempt can complete only on that generation. |
+| Encoder down while idle | No claim, so attempts are not burned. Health phase `encoder-down`. | Reconnect continues. Claims resume when stdin is accepting frames. |
+| Revoke or reject while a retry is waiting | Not claimed. Queue `cancelled`. Submission stays revoked or rejected and is never set back to `approved` or `broadcast`. | Unaffected. |
+| Skip, pause, Ctrl+C / SIGTERM, lease loss | Same as the other modes: `skipped` or `interrupted`. Not `broadcast`. | Shutdown cancels a pending reconnect. A late exit from an old process cannot spawn another encoder or finish the item. |
+| Stale claim (recovered, re-claimed, or already cancelled) | The finish write is ignored, even if this attempt's frames were accepted. | Unaffected. |
+
+A revoked submission is not replayed. Claim checks `approved` again, and a failed retry whose submission is no longer approved is marked `failed` instead of being queued.
+
+Operator check: `broadcast` means this worker's ffmpeg accepted every frame of the item on one process. Confirm the YouTube Studio preview separately before treating the event as on air for viewers.
 
 ## OBS mode (`BROADCAST_MODE=obs`)
 
@@ -236,7 +269,8 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 
 - Image and video automated moderation returns fail/hold when no provider is configured, so a human must review.
 - The worker re-checks that a submission is still `approved` when it claims the item, and watches it the whole time it is on air.
-- RTMP mode refuses to start without `YOUTUBE_STREAM_KEY`, a working ffmpeg with drawtext, and a readable font.
+- RTMP mode refuses to start without `YOUTUBE_STREAM_KEY`, a working ffmpeg with drawtext, and a readable font. It will not mark an item `broadcast` unless local encoder delivery is proven. That proof is ffmpeg stdin acceptance on one process, not a viewer receipt.
+- Record mode will not write `played_record` unless the file encoder accepted every frame. It does not reconnect, and it does not mark the submission `broadcast`.
 - OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not `ws://`/`wss://` on loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, or when scenes or sources are missing or Holding cannot be confirmed.
 - The stream key is removed from logged ffmpeg output, and the OBS WebSocket password from logged OBS and ffmpeg messages.
 - Dry-run, record and obs modes never write a `broadcast` result. Dry-run writes `played_dry_run` (submission status `broadcast_dry_run`). Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status (only `lastBroadcastResult`).

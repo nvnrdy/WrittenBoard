@@ -13,7 +13,11 @@ import { layoutText, normalizeText } from './text-layout'
 import { redactSecrets, type WorkerConfig } from './config'
 
 export interface FrameSource {
-  /** Next frame to air, or null once the source has finished. */
+  /**
+   * Next frame to air, or null once the source has finished.
+   * A returned frame is not delivery. The compositor counts it only after the
+   * sink accepts it, and stops pulling once the sink rejects one.
+   */
   nextFrame(): Buffer | null
   /** Releases resources (kills decoders). Safe to call more than once. */
   stop(): void
