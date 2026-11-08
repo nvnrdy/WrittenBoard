@@ -65,16 +65,40 @@ const base: FinishInput = {
 }
 
 describe('finish transitions', () => {
-  it('marks an approved item broadcast after an rtmp play', () => {
-    const plan = planFinish(base)
+  it('marks an approved item broadcast only when rtmp delivery is proven', () => {
+    const plan = planFinish({ ...base, localDeliveryProven: true })
     expect(plan.owned).toBe(true)
     expect(plan.queueUpdate).toMatchObject({ status: 'played', result: 'broadcast', claimId: null })
     expect(plan.submissionUpdate).toMatchObject({ status: 'broadcast' })
   })
 
-  it('never resurrects a submission revoked while on air', () => {
-    const plan = planFinish({ ...base, submission: { exists: true, status: 'revoked' } })
+  it('does not broadcast an rtmp item when local delivery is unproven', () => {
+    const plan = planFinish(base)
+    expect(plan.aired).toBe(false)
+    expect(plan.queueUpdate).toMatchObject({
+      status: 'queued',
+      result: 'retry_scheduled',
+      lastError: 'RTMP local delivery unproven',
+      notBefore: base.now + retryDelayMs(1),
+    })
     expect(plan.submissionUpdate).toBeNull()
+  })
+
+  it('never resurrects a submission revoked while on air', () => {
+    const plan = planFinish({
+      ...base,
+      localDeliveryProven: true,
+      submission: { exists: true, status: 'revoked' },
+    })
+    expect(plan.submissionUpdate).toBeNull()
+    expect(plan.queueUpdate).toMatchObject({ result: 'broadcast' })
+  })
+
+  it('an unproven rtmp finish does not requeue a revoked submission', () => {
+    const plan = planFinish({ ...base, submission: { exists: true, status: 'revoked' } })
+    expect(plan.queueUpdate).toMatchObject({ status: 'failed', lastError: 'RTMP local delivery unproven' })
+    expect(plan.submissionUpdate).toBeNull()
+    expect(plan.aired).toBe(false)
   })
 
   it('writes nothing when the queue entry was cancelled during play', () => {
@@ -116,7 +140,9 @@ describe('finish transitions', () => {
   it('records skips and dry-runs distinctly from real broadcasts', () => {
     expect(planFinish({ ...base, outcome: 'skipped' }).submissionUpdate).toMatchObject({ status: 'skipped' })
     expect(planFinish({ ...base, mode: 'dry-run' }).submissionUpdate).toMatchObject({ status: 'broadcast_dry_run' })
-    expect(planFinish({ ...base, mode: 'record' }).submissionUpdate).not.toHaveProperty('status')
+    expect(planFinish({ ...base, mode: 'record', localDeliveryProven: true }).submissionUpdate).not.toHaveProperty('status')
+    expect(planFinish({ ...base, mode: 'record', localDeliveryProven: true }).queueUpdate).toMatchObject({ result: 'played_record' })
+    expect(planFinish({ ...base, mode: 'record' }).queueUpdate).toMatchObject({ result: 'retry_scheduled', lastError: 'Recording delivery unproven' })
     expect(planFinish({ ...base, mode: 'obs' }).queueUpdate).toMatchObject({ result: 'played_obs' })
     expect(planFinish({ ...base, mode: 'obs' }).submissionUpdate).not.toHaveProperty('status')
   })

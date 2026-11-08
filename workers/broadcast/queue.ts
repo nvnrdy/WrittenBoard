@@ -121,8 +121,13 @@ export class BroadcastQueue {
     })
   }
 
-  /** Applies the outcome only if this worker still owns the claim. Returns whether the item aired. */
-  async finish(item: ClaimedItem, outcome: PlayOutcome, error?: string | null): Promise<boolean> {
+  /**
+   * Applies the outcome only if this worker still owns the claim.
+   * A stale or revoked claim writes nothing, so it cannot be marked broadcast.
+   * For rtmp/record, `localDeliveryProven` must be true or a `completed` outcome
+   * is stored as a failed attempt. Returns whether the item aired.
+   */
+  async finish(item: ClaimedItem, outcome: PlayOutcome, error?: string | null, localDeliveryProven?: boolean): Promise<boolean> {
     const queueRef = this.queueRef(item.id)
     const subRef = this.submissionRef(item.submissionId)
     const aired = await this.db.runTransaction(async (tx) => {
@@ -134,6 +139,7 @@ export class BroadcastQueue {
         maxAttempts: this.cfg.maxAttempts,
         now: Date.now(),
         error,
+        localDeliveryProven,
         queue: {
           exists: q.exists,
           status: q.data()?.status,

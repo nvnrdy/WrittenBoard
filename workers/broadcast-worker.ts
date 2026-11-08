@@ -15,6 +15,10 @@
  * - obs: no encoder; ObsPresenter switches Holding/Content and never owns the stream key.
  * - Revoke/reject, Skip and Pause UGC take the current item off air immediately.
  * - Status writes are fenced by a per-claim id, so a revoked item is never marked broadcast.
+ * - rtmp `broadcast` (and record `played_record`) require every item frame to be
+ *   accepted by one local ffmpeg generation. That is stdin acceptance, not proof
+ *   a viewer received the item. A down RTMP encoder reconnects with capped backoff
+ *   and the worker does not claim until it is accepting frames again.
  * - Items left `playing` by a crashed worker are requeued (bounded retries) on takeover.
  */
 import { spawn } from 'node:child_process'
@@ -25,7 +29,7 @@ import { loadConfig, redactSecrets, type WorkerConfig } from './broadcast/config
 import { prepareFont, renderSlateFrame } from './broadcast/frames'
 import { WorkerLease } from './broadcast/lease'
 import { Compositor, EncoderSink, NullSink, type FrameSink } from './broadcast/output'
-import { EMPTY_FRAME, playItem, playItemObs } from './broadcast/player'
+import { EMPTY_FRAME, claimBlockedByEncoder, demoteUnprovenCompletion, playItem, playItemObs } from './broadcast/player'
 import { BroadcastQueue, type ClaimedItem } from './broadcast/queue'
 import type { PlayOutcome } from './broadcast/transitions'
 import { createObsClient, type ObsClient } from './broadcast/obs/client'
@@ -39,6 +43,8 @@ const state = {
   stopReason: null as string | null,
   obsConnected: false,
   holdingRestored: null as boolean | null,
+  /** Null before the encoder loop and in obs mode. */
+  encoderUp: null as boolean | null,
 }
 const stopController = new AbortController()
 
@@ -106,10 +112,16 @@ function startHealthServer(port: number, details: () => Record<string, unknown>)
   return server
 }
 
-async function finishWithRetry(queue: BroadcastQueue, item: ClaimedItem, outcome: PlayOutcome, error: string | null) {
+async function finishWithRetry(
+  queue: BroadcastQueue,
+  item: ClaimedItem,
+  outcome: PlayOutcome,
+  error: string | null,
+  localDeliveryProven?: boolean,
+) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await queue.finish(item, outcome, error)
+      return await queue.finish(item, outcome, error, localDeliveryProven)
     } catch (err) {
       if (attempt >= 5) {
         log(`could not record result for ${item.id}; it will be recovered on next start: ${(err as Error).message}`)
@@ -132,7 +144,9 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
   let lastType: string | undefined
   while (!stopController.signal.aborted) {
     try {
+      state.encoderUp = encoder ? encoder.isUp : null
       if (cfg.mode === 'record' && encoder && !encoder.isUp) {
+        state.encoderUp = false
         requestStop(
           `recording encoder failed${encoder.lastError ? `: ${encoder.lastError.message}` : ''}`,
           1,
@@ -147,6 +161,15 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
         await sleep(cfg.pollMs)
         continue
       }
+      if (claimBlockedByEncoder(cfg.mode, encoder ? encoder.isUp : null)) {
+        if (state.phase !== 'encoder-down') {
+          log('encoder down; holding claims until ffmpeg is accepting frames again')
+        }
+        state.phase = 'encoder-down'
+        state.encoderUp = false
+        await sleep(cfg.pollMs)
+        continue
+      }
       const item = await queue.claimNext(lastUserId, lastType)
       if (!item) {
         state.phase = 'idle'
@@ -156,7 +179,7 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
       state.phase = 'playing'
       state.onAir = item.id
       log(`playing ${item.id} (${item.type}, attempt ${item.attempts})`)
-      const { outcome, error } = await playItem(
+      let { outcome, error } = await playItem(
         {
           cfg,
           db,
@@ -173,13 +196,24 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
         settings.skipToken,
         stopController.signal,
       )
-      const aired = await finishWithRetry(queue, item, outcome, error)
+      const delivery = compositor.deliveryReport()
+      const generationHealthy = encoder
+        ? delivery.generation !== null && encoder.generationHealthy(delivery.generation)
+        : delivery.status === 'proven'
+      const demoted = demoteUnprovenCompletion(cfg.mode, outcome, delivery, generationHealthy)
+      if (demoted) {
+        outcome = demoted.outcome
+        error = demoted.error
+      }
+      const localDeliveryProven = delivery.status === 'proven' && generationHealthy
+      const aired = await finishWithRetry(queue, item, outcome, error, localDeliveryProven)
       log(`finished ${item.id}: ${outcome}${error ? ` (${redactSecrets(error, cfg.redact)})` : ''}`)
       if (aired) {
         lastUserId = item.userId
         lastType = item.type
       }
       if (cfg.mode === 'record' && encoder && !encoder.isUp) {
+        state.encoderUp = false
         requestStop(
           `recording encoder failed${encoder.lastError ? `: ${encoder.lastError.message}` : ''}`,
           1,

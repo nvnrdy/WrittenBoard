@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { randomUUID } from 'node:crypto'
 import type { Firestore } from 'firebase-admin/firestore'
 import type { WorkerConfig } from './config'
-import type { Compositor } from './output'
+import type { Compositor, DeliveryReport, PlayResult } from './output'
 import type { ClaimedItem } from './queue'
 import type { PlayOutcome } from './transitions'
 import type { ObsPresenter } from './obs/presenter'
@@ -37,6 +37,11 @@ export interface PlayerDeps {
    */
   recordingOk?: () => boolean
   recordingError?: () => string | null
+  /**
+   * Optional source factory. Production renders via ffmpeg.
+   * Tests supply a StillSource so delivery rules run without ffmpeg or a real RTMP endpoint.
+   */
+  createSource?: (item: ClaimedItem, signal: AbortSignal) => Promise<FrameSource>
 }
 
 export interface ObsPlayerDeps {
@@ -68,6 +73,67 @@ export function gateRecordCompletion(
     outcome: 'failed',
     error: (recordingError || 'Recording encoder is not available').slice(0, 500),
   }
+}
+
+/**
+ * RTMP must not claim a queue item while the encoder process is down.
+ * Claiming would burn an attempt on frames that cannot be delivered.
+ * `encoderUp === null` means this mode has no encoder gate (dry-run / obs).
+ * Record mode stops the worker instead of waiting, so it is not blocked here.
+ */
+export function claimBlockedByEncoder(mode: string, encoderUp: boolean | null): boolean {
+  return mode === 'rtmp' && encoderUp === false
+}
+
+/**
+ * Local delivery evidence, for rtmp and record:
+ * every item frame was accepted by one encoder generation that was still
+ * healthy when this gate ran. That is ffmpeg stdin acceptance. It is not an
+ * acknowledgement from YouTube or from a viewer.
+ * Dry-run has no encoder: an ended play stays completed. An undelivered play
+ * still fails so a rejecting sink cannot be stored as broadcast_dry_run.
+ * Obs does not use the compositor; a normal ended result is left to gateObsCompletion.
+ */
+export function formatLocalDeliveryError(mode: string, delivery: DeliveryReport, fallback?: string): string {
+  const prefix = mode === 'record' ? 'Recording delivery unproven' : 'RTMP local delivery unproven'
+  const detail = fallback || delivery.reason || 'the encoder did not accept every frame on one generation'
+  return `${prefix}: ${detail} (${delivery.accepted}/${delivery.produced} item frames accepted by one encoder generation)`.slice(0, 500)
+}
+
+export function gateLocalDelivery(
+  mode: string,
+  playResult: PlayResult,
+  delivery: DeliveryReport,
+): { outcome: 'failed'; error: string } | null {
+  if (playResult === 'aborted') return null
+  if (mode === 'dry-run' || mode === 'obs') {
+    if (playResult === 'undelivered') {
+      return { outcome: 'failed', error: (delivery.reason || 'playback delivery was not proven').slice(0, 500) }
+    }
+    return null
+  }
+  if (playResult === 'ended' && delivery.status === 'proven') return null
+  return { outcome: 'failed', error: formatLocalDeliveryError(mode, delivery) }
+}
+
+/**
+ * Second check immediately before the Firestore write. Catches an encoder
+ * generation that died after playItem decided the item had ended.
+ * Dry-run and obs are unchanged.
+ */
+export function demoteUnprovenCompletion(
+  mode: string,
+  outcome: PlayOutcome,
+  delivery: DeliveryReport,
+  generationHealthy: boolean,
+): { outcome: 'failed'; error: string } | null {
+  if (outcome !== 'completed') return null
+  if (mode !== 'rtmp' && mode !== 'record') return null
+  if (delivery.status === 'proven' && generationHealthy) return null
+  const fallback = delivery.status === 'proven'
+    ? 'encoder generation was not healthy before the result was saved'
+    : undefined
+  return { outcome: 'failed', error: formatLocalDeliveryError(mode, delivery, fallback) }
 }
 
 /**
@@ -173,11 +239,16 @@ export async function playItem(
     )
     if (blockedBefore) return blockedBefore
 
-    source = await buildSource(deps, item, files, ac.signal)
+    source = deps.createSource
+      ? await deps.createSource(item, ac.signal)
+      : await buildSource(deps, item, files, ac.signal)
     if (ac.signal.aborted) return aborted()
     await deps.onAir(item).catch((err) => deps.log(`could not publish now-showing: ${(err as Error).message}`))
     const result = await deps.compositor.play(source, ac.signal)
-    if (result === 'aborted') return aborted()
+    // Revoke, skip, pause, shutdown and lease loss win over a delivery failure.
+    if (ac.signal.aborted || result === 'aborted') return aborted()
+    const blockedDelivery = gateLocalDelivery(deps.cfg.mode, result, deps.compositor.deliveryReport())
+    if (blockedDelivery) return blockedDelivery
     if (source.error && source instanceof VideoSource && source.emitted < deps.cfg.fps) {
       return { outcome: 'failed', error: source.error.message }
     }
