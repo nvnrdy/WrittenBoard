@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+if ($env:WRITTENBOARD_CONFIRM_PRODUCTION -ne 'rollout-poll') {
+  throw 'Refusing to poll production App Hosting. scripts/poll-rollout.ps1 contacts project writtenboard. Set WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll only for an owner-operated check outside a task workspace.'
+}
 $token = gcloud auth print-access-token
 $headers = @{ Authorization = "Bearer $token" }
 $base = 'https://firebaseapphosting.googleapis.com/v1beta/projects/writtenboard/locations/asia-southeast1/backends/writtenboard'

@@ -65,6 +65,8 @@ gcloud scheduler jobs create http writtenboard-media-cleanup \
 
 Set `CLEANUP_JOB_SECRET` in App Hosting secrets/env (runtime only; not a NEXT_PUBLIC value).
 
+`scripts/schedule-cleanup.example.sh` is the same owner-only idea. It exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`, and the request includes `dryRun=1`. Do not run it from a task workspace.
+
 ## Signed uploads
 
 Storage rules deny every client read and write. A V4 signed URL is minted by the Admin SDK, so those rules never see the browser PUT. The prepare route therefore signs both the content type and an exact `x-goog-content-length-range` (`size,size`) after the nickname and daily caps pass. The browser must send that header back with the PUT (`prepared.headers`).
