@@ -13,6 +13,7 @@ const IMPLEMENTATION_COMMITS = [
   '4cb464d594839f6fcf729912c4a1bf6ff14d5721',
   '02fe8b22c0f6bcab8146fe59f6c1c178b35b33ef',
   'e14b14bd2ee6a8c90f1a7391ebd66919afa63af0',
+  'c906145208ee48d63141ea1badaf1ebdad634fb1',
 ]
 
 describe('release readiness record', () => {
@@ -24,6 +25,12 @@ describe('release readiness record', () => {
   it('states a provisional NO-GO and leaves Claude review unassigned', () => {
     expect(doc).toContain('**NO-GO** for production deploy, public launch, and any livestream.')
     expect(doc).toContain('does not assign that review')
+    expect(doc).toContain('853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b')
+    expect(doc).toContain('29155392224c04c943f88a0e7831196b36c3823b')
+    expect(doc).toContain('verdict stays pending')
+    expect(doc).not.toContain('not committed')
+    expect(doc).not.toContain('not merged')
+    expect(doc).not.toContain('uncommitted')
     expect(doc).not.toMatch(/Claude review is complete|review is complete|GO for production/i)
     expect(readme).toContain('docs/release-readiness.md')
     expect(readme).toContain('**NO-GO** for production deploy, public launch, and any livestream.')
