@@ -26,6 +26,16 @@ Firebase-native Next.js app for moderated community submissions and livestream q
 - Sign-out clears the cookie and revokes refresh tokens.
 - Daily submission caps and report caps use Firestore transactions.
 
+## Revoking content (takedown)
+
+Staff (admin or moderator claim) can permanently revoke approved or previously aired submissions from the Ops console (`/admin`): the **Approved & aired** list, the **Broadcast queue** list, or **Revoke by submission ID** for older items. Revoke asks for confirmation and an optional reason, then calls `POST /api/moderation/review` with `action: "revoke"`.
+
+- Revocable submission statuses: `approved` (queued, playing, failed, or aired in `obs`/`record` mode), `broadcast`, `broadcast_dry_run` and `skipped`. Pending items use Reject.
+- A `queued` or `playing` queue entry is cancelled (`result: revoked`), so the item goes off air immediately and is never claimed again. Played/skipped/failed queue history is kept.
+- Media is deleted right away (best effort; the cleanup job removes leftovers). An audit log entry records the previous status.
+- Repeating a revoke is safe: it returns `alreadyRevoked: true` and writes no new audit entry.
+- The Approved & aired list needs the `submissions (status ASC, updatedAt DESC)` index from `firestore.indexes.json`. Until it is deployed the list shows an error and Revoke by submission ID still works.
+
 ## Broadcast worker
 ```bash
 # Queue logic only (no ffmpeg): claim, skip, pause, revoke, crash recovery
@@ -72,6 +82,7 @@ npm run test:e2e
 - [ ] Firestore `(default)` exists; rules/indexes/storage deployed
 - [ ] Storage bucket env matches `*.firebasestorage.app` from SDK config
 - [ ] Signed upload + moderator preview verified with real Storage
+- [ ] Revoke from `/admin` verified in staging for a queued, a playing and an already-aired item (off air, never re-queued, media purged)
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
 - [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`

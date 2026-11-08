@@ -1,18 +1,26 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { firebaseClient } from '@/lib/firebase/client'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
+import { isRevocableStatus } from '@/lib/moderation/revoke'
+import { submissionStatusLabel } from '@/lib/submissions/status-label'
 
-type Item = Record<string, unknown> & { id: string; type?: string; displayName?: string; contentText?: string; durationSeconds?: number | null; mediaReviewedAt?: string | null; status?: string; submissionId?: string; reason?: string; details?: string }
+type Item = Record<string, unknown> & { id: string; type?: string; displayName?: string; contentText?: string; durationSeconds?: number | null; mediaReviewedAt?: string | null; status?: string; submissionId?: string; reason?: string; details?: string; lastBroadcastResult?: string | null }
+
+type Action = 'approve' | 'reject' | 'revoke' | 'mark_media_reviewed'
+
+const SUBMISSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type ConfirmState = {
   title: string
   body: string
   confirmLabel: string
   danger?: boolean
-  onConfirm: () => Promise<void>
+  /** Receives the notes/duration typed in the panel at the moment Confirm is pressed. */
+  onConfirm: (input: { reason: string; duration: string }) => Promise<void>
 }
 
 export default function AdminClient({
@@ -20,13 +28,18 @@ export default function AdminClient({
   pending,
   queue,
   reports,
+  revocable = [],
+  revocableError = null,
 }: {
   user: { uid: string; email?: string | null }
   role: string
   pending: Item[]
   queue: Item[]
   reports: Item[]
+  revocable?: Item[]
+  revocableError?: string | null
 }) {
+  const router = useRouter()
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const [selected, setSelected] = useState<Item | null>(null)
@@ -35,6 +48,10 @@ export default function AdminClient({
   const [reason, setReason] = useState('')
   const [duration, setDuration] = useState('')
   const [panel, setPanel] = useState<'review' | 'notes'>('review')
+  const [confirmError, setConfirmError] = useState('')
+  const [revokeId, setRevokeId] = useState('')
+  // Submission ids revoked in this session, hidden until the server data refreshes.
+  const [revoked, setRevoked] = useState<string[]>([])
 
   useEffect(() => { void initAppCheck() }, [])
 
@@ -51,9 +68,10 @@ export default function AdminClient({
     return j
   }
 
-  function openAct(id: string, action: 'approve' | 'reject' | 'revoke' | 'mark_media_reviewed', item?: Item) {
+  function openAct(id: string, action: Action, item?: Item) {
     setSelected(item || pending.find((p) => p.id === id) || null)
     setReason('')
+    setConfirmError('')
     setDuration(item?.durationSeconds != null ? String(item.durationSeconds) : '')
     setPanel('notes')
     setConfirm({
@@ -61,7 +79,7 @@ export default function AdminClient({
       body: actionBody(action),
       confirmLabel: actionLabel(action),
       danger: action === 'reject' || action === 'revoke',
-      onConfirm: async () => {
+      onConfirm: async ({ reason, duration }) => {
         const body: Record<string, unknown> = { submission_id: id, action, reason: reason.trim() }
         if (action === 'mark_media_reviewed' && item?.type === 'video' && item.durationSeconds == null) {
           const durationSeconds = Number(duration)
@@ -73,8 +91,20 @@ export default function AdminClient({
         setBusy(id)
         setMessage('')
         try {
-          await call('/api/moderation/review', body)
-          location.reload()
+          const j = await call('/api/moderation/review', body)
+          if (action === 'revoke') {
+            setRevoked((ids) => [...ids, id])
+            setSelected(null)
+            setPreviewUrl(null)
+            setPanel('review')
+            setRevokeId('')
+            setMessage(j.alreadyRevoked
+              ? `Submission ${id} was already revoked. Any remaining live queue entry has been cancelled.`
+              : `Submission ${id} revoked. It is off air (if it was playing) and can never be queued or broadcast again.`)
+            router.refresh()
+          } else {
+            location.reload()
+          }
         } finally {
           setBusy('')
         }
@@ -147,13 +177,28 @@ export default function AdminClient({
 
   async function runConfirm() {
     if (!confirm) return
+    setConfirmError('')
     try {
-      await confirm.onConfirm()
+      await confirm.onConfirm({ reason, duration })
       setConfirm(null)
     } catch (e: unknown) {
-      setMessage(e instanceof Error ? e.message : 'Action failed')
+      const text = e instanceof Error ? e.message : 'Action failed'
+      setConfirmError(text)
+      setMessage(text)
     }
   }
+
+  function askRevokeById() {
+    const id = revokeId.trim()
+    if (!SUBMISSION_ID.test(id)) {
+      setMessage('Enter a valid submission ID to revoke.')
+      return
+    }
+    openAct(id, 'revoke', revocable.find((r) => r.id === id) || { id })
+  }
+
+  const revocableItems = revocable.filter((r) => !revoked.includes(r.id) && isRevocableStatus(r.status))
+  const revoking = !!confirm && confirm.title === 'Revoke' && !!selected && busy === selected.id
 
   return (
     <div className="wa">
@@ -224,6 +269,39 @@ export default function AdminClient({
                 {reports.length === 0 && <p className="wa-muted">No open reports.</p>}
               </div>
             </div>
+
+            <div className="wa-card" style={{ marginTop: 16 }}>
+              <h2 style={{ margin: 0, fontSize: 20 }}>Approved &amp; aired ({revocableItems.length})</h2>
+              <p className="wa-muted">
+                Revoke is a permanent takedown: the item leaves the queue, goes off air immediately if it is playing, its media is deleted, and it can never be broadcast again.
+              </p>
+              {revocableError && <p role="alert" className="wa-status">{revocableError}</p>}
+              <div className="wa-list">
+                {revocableItems.map((s) => (
+                  <div key={s.id} className="wa-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div>
+                      <b>{s.type}</b> by @{String(s.displayName || 'unknown')} · {submissionStatusLabel(s.status)}
+                      {s.lastBroadcastResult ? <span className="wa-muted"> · last result: {String(s.lastBroadcastResult)}</span> : null}
+                      <div className="wa-muted">{s.contentText?.slice(0, 140)}</div>
+                    </div>
+                    <div className="wa-row">
+                      <button type="button" className="wa-btn" disabled={!!busy} onClick={() => preview(s)}>Preview</button>
+                      <button type="button" className="wa-btn wa-btn-danger" disabled={!!busy} onClick={() => openAct(s.id, 'revoke', s)}>
+                        {busy === s.id ? 'Revoking…' : 'Revoke'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {revocableItems.length === 0 && !revocableError && <p className="wa-muted">No approved or aired items.</p>}
+              </div>
+              <div className="wa-field" style={{ marginTop: 12 }}>
+                <label htmlFor="revoke-id">Revoke by submission ID</label>
+                <div className="wa-row">
+                  <input id="revoke-id" value={revokeId} onChange={(e) => setRevokeId(e.target.value)} placeholder="Submission ID" autoComplete="off" />
+                  <button type="button" className="wa-btn wa-btn-danger" disabled={!!busy || !revokeId.trim()} onClick={askRevokeById}>Revoke…</button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <aside>
@@ -233,7 +311,14 @@ export default function AdminClient({
                 {queue.map((q) => (
                   <div key={q.id} className="wa-item" style={{ fontSize: 13 }}>
                     <span>{String(q.type || q.submissionId)} — @{String(q.displayName || '')}</span>
-                    <span className="wa-muted">{String(q.status)}</span>
+                    <span className="wa-row">
+                      <span className="wa-muted">{revoked.includes(String(q.submissionId || q.id)) ? 'revoked' : String(q.status)}</span>
+                      {!revoked.includes(String(q.submissionId || q.id)) && (
+                        <button type="button" className="wa-btn wa-btn-danger" disabled={!!busy} onClick={() => openAct(String(q.submissionId || q.id), 'revoke', { ...q, id: String(q.submissionId || q.id) })}>
+                          Revoke
+                        </button>
+                      )}
+                    </span>
                   </div>
                 ))}
                 {queue.length === 0 && <p className="wa-muted">Queue is empty.</p>}
@@ -260,9 +345,10 @@ export default function AdminClient({
                   <div style={{ marginTop: 12 }}>
                     <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>{confirm.title}</h3>
                     <p className="wa-muted">{confirm.body}</p>
+                    {confirm.title === 'Revoke' && <p className="wa-muted">Submission {selected.id}</p>}
                     <div className="wa-field">
                       <label htmlFor="reason">Notes / reason</label>
-                      <textarea id="reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="Optional for approve; recommended for reject" />
+                      <textarea id="reason" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="Optional for approve; recommended for reject and revoke" />
                     </div>
                     {confirm.title.includes('Mark media') && selected?.type === 'video' && selected.durationSeconds == null && (
                       <div className="wa-field">
@@ -270,10 +356,11 @@ export default function AdminClient({
                         <input id="duration" type="number" min={0.1} max={15} step={0.1} value={duration} onChange={(e) => setDuration(e.target.value)} />
                       </div>
                     )}
+                    {confirmError && <p role="alert" className="wa-status">{confirmError}</p>}
                     <div className="wa-row">
-                      <button type="button" className="wa-btn" onClick={() => { setConfirm(null); setPanel('review') }}>Cancel</button>
+                      <button type="button" className="wa-btn" disabled={!!busy} onClick={() => { setConfirm(null); setConfirmError(''); setPanel('review') }}>Cancel</button>
                       <button type="button" className={`wa-btn ${confirm.danger ? 'wa-btn-danger' : 'wa-btn-ok'}`} disabled={!!busy} onClick={runConfirm}>
-                        {confirm.confirmLabel}
+                        {revoking ? 'Revoking…' : confirm.confirmLabel}
                       </button>
                     </div>
                   </div>
@@ -311,5 +398,8 @@ function actionBody(action: string) {
   if (action === 'approve') return 'Approved items enter the broadcast queue. Confirm you reviewed the content.'
   if (action === 'reject') return 'Rejected submissions will not air. Media is retained until the cleanup job runs.'
   if (action === 'mark_media_reviewed') return 'Confirm you watched/viewed the media. Videos without a stored duration need a verified length.'
+  if (action === 'revoke') {
+    return 'Permanently take this submission down. It is removed from the queue, taken off air immediately if it is playing, its media is deleted, and it can never be queued or broadcast again. This cannot be undone.'
+  }
   return 'Confirm this action.'
 }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { FieldValue } from 'firebase-admin/firestore'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser, isModerator } from '@/lib/firebase/server-auth'
+import { isRevocableStatus, planRevokeQueueUpdate } from '@/lib/moderation/revoke'
 
 export const runtime = 'nodejs'
 
@@ -21,12 +22,62 @@ export async function POST(req: Request) {
     }
 
     const ref = db.collection('submissions').doc(id)
+    const queueRef = db.collection('broadcast_queue').doc(id)
     let shouldDeleteMedia = false
+    let alreadyRevoked = false
+    let finalStatus: string | null = null
 
     await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref)
       if (!snap.exists) throw Object.assign(new Error('Submission not found'), { status: 404 })
       const current = snap.data()!
+
+      if (action === 'revoke') {
+        // Read the queue entry before any write (Firestore transaction rule).
+        const queueSnap = await tx.get(queueRef)
+        const queueUpdate = planRevokeQueueUpdate({ exists: queueSnap.exists, status: queueSnap.data()?.status })
+        if (current.status === 'revoked') {
+          // Idempotent: a repeated revoke succeeds without a new audit entry, but still
+          // makes sure no live queue entry remains and retries media cleanup.
+          alreadyRevoked = true
+          finalStatus = 'revoked'
+          shouldDeleteMedia = true
+          if (queueUpdate) tx.update(queueRef, { ...queueUpdate, updatedAt: FieldValue.serverTimestamp() })
+          return
+        }
+        if (!isRevocableStatus(current.status)) {
+          throw Object.assign(new Error('Only approved, aired or skipped content can be revoked'), { status: 409 })
+        }
+        finalStatus = 'revoked'
+        shouldDeleteMedia = true
+        tx.update(ref, {
+          status: 'revoked',
+          revokedFromStatus: current.status,
+          moderatedBy: actor.uid,
+          moderatedAt: FieldValue.serverTimestamp(),
+          moderationReason: reason,
+          updatedAt: FieldValue.serverTimestamp(),
+        })
+        tx.create(db.collection('audit_logs').doc(), {
+          actorUid: actor.uid,
+          action: 'submission_revoke',
+          submissionId: id,
+          previousStatus: current.status,
+          queueStatus: queueSnap.data()?.status ?? null,
+          reason,
+          createdAt: FieldValue.serverTimestamp(),
+        })
+        // Cancelling a queued/playing entry stops it being claimed and makes a worker
+        // currently playing it abort; its later finish() is fenced and writes nothing.
+        if (queueUpdate) {
+          tx.update(queueRef, {
+            ...queueUpdate,
+            cancelledAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          })
+        }
+        return
+      }
 
       if (action === 'mark_media_reviewed') {
         if (current.type === 'text') throw Object.assign(new Error('Text submissions do not need media review'), { status: 400 })
@@ -67,12 +118,10 @@ export async function POST(req: Request) {
       if (action === 'reject' && current.status !== 'pending_moderation') {
         throw Object.assign(new Error('Only pending submissions can be rejected'), { status: 409 })
       }
-      if (action === 'revoke' && current.status !== 'approved' && current.status !== 'broadcast' && current.status !== 'broadcast_dry_run') {
-        throw Object.assign(new Error('Only approved or broadcast content can be revoked'), { status: 409 })
-      }
 
-      const status = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revoked'
-      shouldDeleteMedia = action === 'reject' || action === 'revoke'
+      const status = action === 'approve' ? 'approved' : 'rejected'
+      finalStatus = status
+      shouldDeleteMedia = action === 'reject'
       tx.update(ref, {
         status,
         moderatedBy: actor.uid,
@@ -88,9 +137,8 @@ export async function POST(req: Request) {
         reason,
         createdAt: FieldValue.serverTimestamp(),
       })
-      const q = db.collection('broadcast_queue').doc(id)
       if (action === 'approve') {
-        tx.set(q, {
+        tx.set(queueRef, {
           submissionId: id,
           userId: current.userId,
           type: current.type,
@@ -102,7 +150,7 @@ export async function POST(req: Request) {
           updatedAt: FieldValue.serverTimestamp(),
         })
       } else {
-        tx.set(q, { submissionId: id, status: 'cancelled', updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+        tx.set(queueRef, { submissionId: id, status: 'cancelled', updatedAt: FieldValue.serverTimestamp() }, { merge: true })
       }
     })
 
@@ -117,7 +165,7 @@ export async function POST(req: Request) {
       } catch { /* best effort cleanup */ }
     }
 
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, ...(finalStatus ? { status: finalStatus } : {}), ...(alreadyRevoked ? { alreadyRevoked: true } : {}) })
   } catch (e: any) {
     return NextResponse.json({ error: e.status ? e.message : 'Moderation action failed' }, { status: e.status || 500 })
   }

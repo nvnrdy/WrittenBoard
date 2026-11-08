@@ -33,7 +33,7 @@ $env:BROADCAST_MODE = 'obs'; $env:OBS_WEBSOCKET_PASSWORD = '<password>'; npm run
   - Videos are capped at 15 s and play without their own audio.
   - Text and images stay on screen for `BROADCAST_HOLD_MS` (default 8000).
 - **Admin controls act immediately:**
-  - **Revoke / Reject** takes the item off air within about a second, and it stays revoked. It is never marked broadcast.
+  - **Revoke / Reject** takes the item off air within about a second, and it stays revoked. It is never marked broadcast. Revoke cancels a `queued` or `playing` queue entry (`result: revoked`); the worker's later finish write is fenced by the claim and changes nothing, and a claim always re-checks that the submission is still `approved`.
   - **Skip** cuts to the slate right away. The queue entry and (if still approved) the submission are marked `skipped`.
   - **Pause UGC** takes the current item off air. It is requeued and plays again after you resume.
 - **Only one worker streams at a time.** The worker takes a lease in Firestore (`system/broadcast_worker`). A second copy waits in standby and takes over within about `BROADCAST_LEASE_TTL_MS` (30 s) if the first one dies. A worker that loses its lease stops and exits.
@@ -143,7 +143,7 @@ If an item completed but Holding could not be confirmed afterwards, the item is 
 | Situation | Item result | Worker |
 |-----------|-------------|--------|
 | Download or ffmpeg preparation fails, an OBS request errors, the Content scene is not confirmed, a video does not reach PLAYING within 10 s, or a video enters `OBS_MEDIA_STATE_ERROR` | `failed`: requeued with backoff (30 s, doubling, max 10 min), then marked `failed` after `BROADCAST_MAX_ATTEMPTS` | Restores Holding. Continues if Holding is confirmed. |
-| Revoke / Reject while on air | `cancelled` (`aborted_not_approved`), never retried | Restores Holding, continues |
+| Revoke / Reject while on air | `cancelled` (`revoked` when cancelled by the Revoke API, otherwise `aborted_not_approved`), never retried | Restores Holding, continues |
 | Skip | `skipped` (submission also marked `skipped` if still approved) | Restores Holding, continues |
 | Pause UGC, Ctrl+C / SIGTERM, lease lost | `interrupted`: requeued without using up an attempt | Restores Holding. Pause continues on Holding; Ctrl+C / SIGTERM stop with exit code 0; lease lost stops with exit code 1. |
 | OBS WebSocket disconnects mid-item | `interrupted` (requeued without using an attempt) or, if an OBS request or video wait was in flight, `failed` (retried with backoff as above) | Stops with exit code 1 |
