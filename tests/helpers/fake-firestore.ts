@@ -67,13 +67,23 @@ class FakeQuery {
 
 class FakeCollection extends FakeQuery {
   constructor(private readonly fdb: FakeFirestore, private readonly name: string) { super(fdb, name) }
-  doc(id: string) { return new FakeDocRef(this.fdb, this.name, id) }
+  /** `doc()` with no id mints a unique id, matching the Admin SDK. */
+  doc(id?: string) {
+    const resolved = id === undefined ? this.fdb.autoId() : id
+    return new FakeDocRef(this.fdb, this.name, resolved)
+  }
 }
 
 export class FakeFirestore {
   private store = new Map<string, Data>()
   private listeners = new Map<string, Set<Listener>>()
   private txChain: Promise<unknown> = Promise.resolve()
+  private autoSeq = 0
+
+  autoId() {
+    this.autoSeq += 1
+    return `auto-${this.autoSeq}`
+  }
 
   collection(name: string) { return new FakeCollection(this, name) }
 
@@ -141,7 +151,12 @@ class FakeTransaction {
       ref.db.write(ref, data, true)
     })
   }
-  create(ref: FakeDocRef, data: Data) { this.ops.push(() => ref.db.write(ref, data, false)) }
+  create(ref: FakeDocRef, data: Data) {
+    this.ops.push(() => {
+      if (ref.db.read(ref)) throw new Error(`ALREADY_EXISTS: ${ref.path}`)
+      ref.db.write(ref, data, false)
+    })
+  }
   delete(ref: FakeDocRef) { this.ops.push(() => ref.db.remove(ref)) }
   commit() { for (const op of this.ops) op() }
 }

@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { LegalShell } from '@/components/legal/LegalShell'
 
 export default function Guidelines() {
@@ -26,7 +27,8 @@ export default function Guidelines() {
       </ul>
       <h2>Reporting</h2>
       <p>
-        Use in-product reporting where available, or email{' '}
+        Signed-in viewers can <Link href="/report">report a submission</Link> with its ID, a reason, and
+        optional details. You can also email{' '}
         <a href="mailto:moderation@writtenboard.com">moderation@writtenboard.com</a>.
       </p>
     </LegalShell>

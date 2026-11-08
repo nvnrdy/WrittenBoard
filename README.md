@@ -37,6 +37,20 @@ Staff (admin or moderator claim) can permanently revoke approved or previously a
 - The **Broadcast queue** list always shows what is on air (`playing`, listed first as *On air now*) separately from `queued` entries, each with Revoke. The on-air item is loaded by its own query, so it stays revocable however old its submission is and even when it is outside the 50-item Approved & aired list. If a queue query fails, the console shows an error and Revoke by submission ID still works.
 - The Approved & aired list needs the `submissions (status ASC, updatedAt DESC)` index from `firestore.indexes.json`. Until it is deployed the list shows an error and Revoke by submission ID still works.
 
+## Reporting
+
+Signed-in viewers report a submission at `/report` (home page, guidelines, footer, and the signed-in nav). The form sends `POST /api/reports` with a submission ID, a reason (`sexual`, `violence`, `hate`, `harassment`, `spam`, `doxxing`, `copyright`, `illegal`, or `other`), and optional details up to 1000 characters.
+
+- Callers authenticate with a Firebase ID token or the HttpOnly `__session` cookie. Cookie-authenticated calls use the same allowlisted Origin check as session create (`assertSameOrigin`). Bearer tokens skip that check because the browser does not attach them to cross-site requests.
+- A Firestore transaction enforces 20 reports per rolling 24 hours and one report per reporter and submission (`{uid}_{submissionId}`).
+- Repeating a report is safe: it does not create a second report and does not use another daily slot. The confirmation is always `Report received for review`.
+- An unknown submission ID gets that same confirmation and still counts toward the daily cap, so the form cannot be used to discover whether an ID exists.
+- Staff see open reports in the ops console with reason, details, and submission context (type, public username, status, and text when there is any). Storage paths are not shown. Resolve and Dismiss take optional notes up to 1000 characters.
+- The status change and the audit log entry are written in one transaction. Repeating the same decision does not add another audit entry. A closed report cannot be switched to the other outcome.
+- Resolving or dismissing a report does not take content off air. Use Revoke for that.
+- The open-report list needs the `reports (status ASC, createdAt ASC)` index in `firestore.indexes.json`. If that query fails, the rest of the ops console still loads.
+- IDs are checked before they are used as Firestore document paths.
+
 ## Broadcast worker
 ```bash
 # Queue logic only (no ffmpeg): claim, skip, pause, revoke, crash recovery
@@ -84,6 +98,7 @@ npm run test:e2e
 - [ ] Storage bucket env matches `*.firebasestorage.app` from SDK config
 - [ ] Signed upload + moderator preview verified with real Storage
 - [ ] Revoke from `/admin` verified in staging for a queued, a playing and an already-aired item (off air, never re-queued, media purged)
+- [ ] Report form at `/report` and moderator resolve/dismiss verified on staging
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
 - [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`

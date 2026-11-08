@@ -7,6 +7,10 @@ import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
 import { isRevocableStatus, queueStatusLabel } from '@/lib/moderation/revoke'
 import { submissionStatusLabel } from '@/lib/submissions/status-label'
+import { isReportDocId } from '@/lib/reports/ids'
+import { REPORT_NOTES_MAX } from '@/lib/reports/policy'
+import type { OpenReport } from '@/lib/reports/types'
+import { REPORT_REASON_LABELS } from '@/lib/validation'
 
 type Item = Record<string, unknown> & { id: string; type?: string; displayName?: string; contentText?: string; durationSeconds?: number | null; mediaReviewedAt?: string | null; status?: string; submissionId?: string; reason?: string; details?: string; lastBroadcastResult?: string | null }
 
@@ -19,6 +23,7 @@ type ConfirmState = {
   body: string
   confirmLabel: string
   danger?: boolean
+  notes?: boolean
   /** Receives the notes/duration typed in the panel at the moment Confirm is pressed. */
   onConfirm: (input: { reason: string; duration: string }) => Promise<void>
 }
@@ -28,6 +33,7 @@ export default function AdminClient({
   pending,
   queue,
   reports,
+  reportsError = null,
   revocable = [],
   revocableError = null,
   queueError = null,
@@ -36,7 +42,8 @@ export default function AdminClient({
   role: string
   pending: Item[]
   queue: Item[]
-  reports: Item[]
+  reports: OpenReport[]
+  reportsError?: string | null
   revocable?: Item[]
   revocableError?: string | null
   queueError?: string | null
@@ -119,6 +126,7 @@ export default function AdminClient({
     setMessage('')
     setPreviewUrl(null)
     setPanel('review')
+    setConfirm(null)
     try {
       const j = await call('/api/moderation/preview', { submission_id: item.id })
       setSelected({ ...item, preview: j })
@@ -148,16 +156,37 @@ export default function AdminClient({
     })
   }
 
-  async function resolveReport(id: string, status: 'resolved' | 'dismissed') {
-    setBusy(id)
-    try {
-      await call(`/api/reports/${id}`, { status })
-      location.reload()
-    } catch (e: unknown) {
-      setMessage(e instanceof Error ? e.message : 'Could not update report')
-    } finally {
-      setBusy('')
+  function askReport(report: OpenReport, status: 'resolved' | 'dismissed') {
+    if (!isReportDocId(report.id)) {
+      setMessage('This report cannot be updated.')
+      return
     }
+    setSelected(null)
+    setPreviewUrl(null)
+    setPanel('review')
+    setReason('')
+    setConfirmError('')
+    setDuration('')
+    const resolving = status === 'resolved'
+    setConfirm({
+      title: resolving ? 'Resolve report' : 'Dismiss report',
+      body: `Submission ${report.submissionId || 'unknown'}. This records a moderator decision and an audit entry. It does not remove the submission from the air. Use Revoke to take content down.`,
+      confirmLabel: resolving ? 'Resolve' : 'Dismiss',
+      danger: !resolving,
+      notes: true,
+      onConfirm: async ({ reason: note }) => {
+        const notes = note.trim()
+        if (notes.length > REPORT_NOTES_MAX) throw new Error(`Notes must be ${REPORT_NOTES_MAX} characters or fewer`)
+        setBusy(report.id)
+        setMessage('')
+        try {
+          await call(`/api/reports/${encodeURIComponent(report.id)}`, { status, notes })
+          location.reload()
+        } finally {
+          setBusy('')
+        }
+      },
+    })
   }
 
   function askCleanup() {
@@ -254,21 +283,45 @@ export default function AdminClient({
             </div>
 
             <div className="wa-card" style={{ marginTop: 16 }}>
-              <h2 style={{ margin: 0, fontSize: 20 }}>Open reports ({reports.length})</h2>
-              <div className="wa-list">
+              <h2 id="open-reports-title" style={{ margin: 0, fontSize: 20 }}>Open reports ({reports.length})</h2>
+              <p className="wa-muted">Resolve or dismiss records an audit entry. It does not take the submission off air.</p>
+              {reportsError && <p role="alert" className="wa-status">{reportsError}</p>}
+              <div className="wa-list" aria-labelledby="open-reports-title">
                 {reports.map((r) => (
-                  <div key={r.id} className="wa-item">
+                  <div key={r.id} className="wa-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                     <div>
-                      <b>{String(r.reason)}</b> on {String(r.submissionId)}
-                      <div className="wa-muted">{String(r.details || 'No details')}</div>
+                      <b>{reasonLabel(r.reason)}</b>
+                      <div className="wa-muted">Submission {r.submissionId || 'unknown'}</div>
+                      <ReportContext report={r} />
+                      <div className="wa-muted">{r.details || 'No details'}</div>
+                      <div className="wa-muted">
+                        Reporter {r.reporterUid || 'unknown'}
+                        {r.createdAt ? ` · ${r.createdAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')}` : ''}
+                      </div>
                     </div>
                     <div className="wa-row">
-                      <button type="button" className="wa-btn wa-btn-ok" disabled={!!busy} onClick={() => resolveReport(r.id, 'resolved')}>Resolve</button>
-                      <button type="button" className="wa-btn" disabled={!!busy} onClick={() => resolveReport(r.id, 'dismissed')}>Dismiss</button>
+                      {r.submission.found && (
+                        <button
+                          type="button"
+                          className="wa-btn"
+                          disabled={!!busy}
+                          onClick={() => preview({
+                            id: r.submissionId,
+                            type: r.submission.type || undefined,
+                            contentText: r.submission.contentText || undefined,
+                            status: r.submission.status || undefined,
+                            displayName: r.submission.displayName || undefined,
+                          })}
+                        >
+                          Preview
+                        </button>
+                      )}
+                      <button type="button" className="wa-btn wa-btn-ok" disabled={!!busy} onClick={() => askReport(r, 'resolved')}>Resolve</button>
+                      <button type="button" className="wa-btn" disabled={!!busy} onClick={() => askReport(r, 'dismissed')}>Dismiss</button>
                     </div>
                   </div>
                 ))}
-                {reports.length === 0 && <p className="wa-muted">No open reports.</p>}
+                {reports.length === 0 && !reportsError && <p className="wa-muted">No open reports.</p>}
               </div>
             </div>
 
@@ -392,15 +445,54 @@ export default function AdminClient({
           <div className="wa-card" style={{ marginTop: 16, maxWidth: 480 }}>
             <h2 style={{ margin: 0, fontSize: 20 }}>{confirm.title}</h2>
             <p className="wa-lead">{confirm.body}</p>
+            {confirm.notes && (
+              <div className="wa-field">
+                <label htmlFor="report-notes">Notes</label>
+                <textarea
+                  id="report-notes"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  rows={3}
+                  maxLength={REPORT_NOTES_MAX}
+                  aria-describedby="report-notes-hint"
+                  placeholder="Optional context for the audit log"
+                />
+                <p id="report-notes-hint" className="wa-field-hint">
+                  Optional. {reason.trim().length}/{REPORT_NOTES_MAX} characters. Stored with the audit entry.
+                </p>
+              </div>
+            )}
+            {confirmError && <p role="alert" className="wa-status wa-status-err">{confirmError}</p>}
             <div className="wa-row" style={{ marginTop: 12 }}>
               <button type="button" className="wa-btn" onClick={() => setConfirm(null)}>Cancel</button>
               <button type="button" className={`wa-btn ${confirm.danger ? 'wa-btn-danger' : 'wa-btn-primary'}`} disabled={!!busy} onClick={runConfirm}>
-                {confirm.confirmLabel}
+                {confirm.notes && busy ? 'Saving…' : confirm.confirmLabel}
               </button>
             </div>
           </div>
         )}
       </main>
+    </div>
+  )
+}
+
+function reasonLabel(reason: string) {
+  if (reason in REPORT_REASON_LABELS) return REPORT_REASON_LABELS[reason as keyof typeof REPORT_REASON_LABELS]
+  return reason || 'Report'
+}
+
+function ReportContext({ report }: { report: OpenReport }) {
+  const sub = report.submission
+  if (!sub.found) return <div className="wa-muted">Submission is not available.</div>
+  return (
+    <div>
+      <div>
+        {sub.type || 'submission'} by @{sub.displayName || 'unknown'}
+        {sub.status ? ` · ${submissionStatusLabel(sub.status)}` : ''}
+      </div>
+      {sub.contentText
+        ? <div className="wa-muted" style={{ whiteSpace: 'pre-wrap' }}>{sub.contentText}</div>
+        : <div className="wa-muted">No text on this submission. Use Preview for media.</div>}
     </div>
   )
 }

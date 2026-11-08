@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { SUBMISSION_ID_RE } from '@/lib/reports/ids'
+import { REPORT_DETAILS_MAX, REPORT_NOTES_MAX } from '@/lib/reports/policy'
 
 export const nicknameSchema = z.string()
   .trim()
@@ -11,10 +13,37 @@ export const textSubmissionSchema = z.object({
   type: z.literal('text'),
 })
 
+export const REPORT_REASONS = [
+  'sexual',
+  'violence',
+  'hate',
+  'harassment',
+  'spam',
+  'doxxing',
+  'copyright',
+  'illegal',
+  'other',
+] as const
+
+export const REPORT_REASON_LABELS: Record<(typeof REPORT_REASONS)[number], string> = {
+  sexual: 'Sexual content',
+  violence: 'Violence',
+  hate: 'Hate',
+  harassment: 'Harassment',
+  spam: 'Spam',
+  doxxing: 'Private personal information',
+  copyright: 'Copyright',
+  illegal: 'Illegal content',
+  other: 'Other',
+}
+
 export const reportSchema = z.object({
-  submission_id: z.string().uuid(),
-  reason: z.enum(['sexual', 'violence', 'hate', 'harassment', 'spam', 'doxxing', 'copyright', 'illegal', 'other']),
-  details: z.string().trim().max(1000).optional(),
+  submission_id: z.string().trim().regex(SUBMISSION_ID_RE),
+  reason: z.enum(REPORT_REASONS),
+  details: z.string().trim().max(REPORT_DETAILS_MAX).optional(),
 })
 
-export const REPORT_REASONS = reportSchema.shape.reason.options
+export const reportResolutionSchema = z.object({
+  status: z.enum(['resolved', 'dismissed']),
+  notes: z.string().trim().max(REPORT_NOTES_MAX).optional(),
+})
