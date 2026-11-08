@@ -37,17 +37,33 @@ curl -X POST "https://<app-host>/api/cleanup/media" \
 
 ### Cloud Scheduler example
 
+Do not apply this from a task workspace. The committed example is `config/cleanup-scheduler.example.json`: it is paused, targets `<staging-project>`, and calls `?dryRun=1`. `.firebaserc` defaults to `demo-writtenboard`, so a bare `firebase deploy` does not select production `writtenboard`.
+
+Owner sequence, later, against staging first:
+
+1. Deploy the app with `WRITTENBOARD_RUNTIME=app-hosting` and `CLEANUP_FORCE_DRY_RUN=1` (already in `apphosting.yaml`). Confirm `GET /api/health` is `ok` and does not show `unsafe`.
+2. Create a **paused** scheduler job on the staging project. Read `CLEANUP_JOB_SECRET` from Secret Manager into the request header at create time. Do not commit the secret or paste it into the repo. The URI keeps `dryRun=1`.
+3. Run the job once. `deletedObjects` must be `0`. Compare `wouldDelete` and `retainedNonCanonical` with what you expect.
+4. Only then set `CLEANUP_FORCE_DRY_RUN` to `0` on that environment and drop `dryRun=1` from the URI. Each run still deletes at most 100 submission objects and 200 pending objects. Run it again until `wouldDelete` is `0`.
+5. Repeat the dry-run on production `writtenboard` before enabling a production job. Production HTTP cleanup refuses to run unless `WRITTENBOARD_RUNTIME=app-hosting`.
+
+The local script is a separate gate. It does not load `.env.local`. It refuses to import Firebase Admin unless the project is the isolated demo emulator, or the owner sets `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup` (and `WRITTENBOARD_ENV=staging` when the project is not production). `CLEANUP_DRY_RUN` defaults to dry-run; live deletes also need `CLEANUP_DRY_RUN=0`.
+
 ```bash
+# Owner-only illustration. Do not run from a task workspace.
+# Secret comes from the environment at create time, not from this file.
 gcloud scheduler jobs create http writtenboard-media-cleanup \
+  --project=<staging-project> \
   --location=asia-southeast1 \
   --schedule="0 4 * * *" \
-  --uri="https://<app-host>/api/cleanup/media" \
+  --uri="https://<staging-app-host>/api/cleanup/media?dryRun=1" \
   --http-method=POST \
-  --headers="Content-Type=application/json,x-cleanup-secret=<CLEANUP_JOB_SECRET>" \
-  --project=writtenboard
+  --headers="Content-Type=application/json,x-cleanup-secret=$CLEANUP_JOB_SECRET" \
+  --message-body="{\"dryRun\":true}" \
+  --paused
 ```
 
-Set `CLEANUP_JOB_SECRET` in App Hosting secrets/env (runtime only; not a NEXT_PUBLIC value). Verify once on live data with a dry count, then enable the schedule.
+Set `CLEANUP_JOB_SECRET` in App Hosting secrets/env (runtime only; not a NEXT_PUBLIC value).
 
 ## Signed uploads
 

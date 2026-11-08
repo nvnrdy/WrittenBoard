@@ -1,0 +1,19 @@
+{
+  "note": "Example only. Do not apply this from a task workspace. An owner creates the paused staging job later, checks a dry-run, then points a separate production job at the hosted app.",
+  "jobId": "writtenboard-media-cleanup",
+  "project": "<staging-project>",
+  "location": "asia-southeast1",
+  "schedule": "0 4 * * *",
+  "timeZone": "Etc/UTC",
+  "httpMethod": "POST",
+  "uri": "https://<staging-app-host>/api/cleanup/media?dryRun=1",
+  "headers": {
+    "Content-Type": "application/json",
+    "x-cleanup-secret": "<CLEANUP_JOB_SECRET>"
+  },
+  "body": { "dryRun": true },
+  "dryRun": true,
+  "paused": true,
+  "attemptDeadlineSeconds": 180,
+  "secret": "<CLEANUP_JOB_SECRET>"
+}

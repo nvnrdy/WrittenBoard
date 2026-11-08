@@ -147,8 +147,17 @@ export function assertModularWorkerCheckout(cwd: string = process.cwd()): string
     throw new Error('Refusing to run: workers/broadcast/config.ts does not declare record mode.')
   }
   const entrySrc = readFileSync(entryPath, 'utf8')
-  if (!entrySrc.includes("from '../lib/firebase/admin'") && !entrySrc.includes('from "../lib/firebase/admin"')) {
+  const staticImport = entrySrc.includes("from '../lib/firebase/admin'") || entrySrc.includes('from "../lib/firebase/admin"')
+  const runtimeImport = entrySrc.indexOf("await import('../lib/firebase/admin')")
+  if (!staticImport && runtimeImport < 0) {
     throw new Error('Refusing to run: unexpected worker entry — expected import of lib/firebase/admin.')
+  }
+  // A dynamic import must stay after the fail-closed env check so a bad project cannot open a client.
+  if (runtimeImport >= 0) {
+    const gate = entrySrc.indexOf('assertWorkerMayStart(')
+    if (gate < 0 || gate > runtimeImport) {
+      throw new Error('Refusing to run: worker must validate the environment before importing lib/firebase/admin.')
+    }
   }
   return entryPath
 }

@@ -16,7 +16,7 @@ Firebase-native Next.js app for moderated community submissions and livestream q
 5. `npm install`
 6. `npm run type-check && npm run lint && npm test && npm run build`
 7. `npm run dev`
-8. Create a user, then `FIREBASE_BOOTSTRAP_ADMIN_UID=<uid> npm run admin:bootstrap`
+8. Create a user, then run the one-time bootstrap only as the owner: `WRITTENBOARD_CONFIRM_PRODUCTION=bootstrap FIREBASE_BOOTSTRAP_ADMIN_UID=<uid> npm run admin:bootstrap`. The command refuses to start unless that confirm flag is set, and it refuses emulator hosts. Do not run it against production from a task workspace.
 
 ## Security model
 - Clients cannot write Firestore business data. Reads are limited to the owner (profile and that user's submissions) or a moderator/admin custom claim (review collections). `system`, `nicknames`, and `rate_limits` are server-only.
@@ -68,16 +68,25 @@ BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=... npm run worker:dev
 BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD=... npm run worker:dev
 ```
 
-The default mode is `dry-run`. The worker reads the process environment only (not `.env.local`). `record`, `rtmp` and `obs` need ffmpeg with drawtext.
+The default mode is `dry-run`. The worker reads the process environment only (not `.env.local`). It checks the project and emulator hosts before importing Firebase Admin. Production needs `WRITTENBOARD_CONFIRM_PRODUCTION=worker` (`worker-rtmp` for `rtmp`). A staging project needs `WRITTENBOARD_ENV=staging`. `demo-writtenboard` is allowed only with all three emulator hosts on loopback, and never with `rtmp`. `record`, `rtmp` and `obs` need ffmpeg with drawtext.
 
 `obs` mode needs OBS Studio 28+ on the same machine, with the WebSocket server on port 4455 with authentication, and the `WB Holding` / `WB Content` scenes and `WB …` sources already created. Streaming and recording in OBS must be off: the worker refuses to start or claim while either is active, and it never starts a stream or a recording. `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` must be unset. Completed items are recorded as `played_obs` only after Holding is restored, never as `broadcast`. The worker stops (exit code 1) if OBS disconnects, if Holding cannot be confirmed, or if streaming or recording turns on. It does not reconnect. Staged media is kept when Holding cannot be restored and is removed on the next start. Shutdown restores Holding when OBS is still connected, then releases the lease.
 
 One worker runs at a time (Firestore lease, others wait as standby). Revoke, Skip and Pause take effect on air immediately, and only `rtmp` mode marks items `broadcast`. That status means every frame was accepted by one local ffmpeg process. It does not by itself show that a viewer received the item. For 24/7 `rtmp` hosting use `workers/Dockerfile`. See [docs/broadcast-ops.md](docs/broadcast-ops.md) for the OBS scene contract, RTMP delivery rules, variables and troubleshooting.
 
 ## Media cleanup
-- Admin button or `POST /api/cleanup/media` with staff auth
-- Cron: `CLEANUP_JOB_SECRET=...` header, or `npm run cleanup:media`
-- Rejected/revoked media older than 30 days and abandoned `pending-uploads/` older than 24h are deleted
+- Admin button or `POST /api/cleanup/media` with staff auth or `x-cleanup-secret`
+- The route returns 503 before opening Firebase when the project mix is unsafe, when the project is unset, or when production/staging is missing `WRITTENBOARD_RUNTIME=app-hosting`
+- `CLEANUP_FORCE_DRY_RUN=1` (set in `apphosting.yaml`) plans deletes and writes nothing. A request with `{"dryRun":true}` or `?dryRun=1` does the same
+- Local script: `npm run cleanup:media`. It does not load `.env.local`. Dry-run is the default. Production or staging also needs `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`, and a live delete needs `CLEANUP_DRY_RUN=0`
+- Each run deletes at most 100 canonical rejected/revoked objects older than 30 days and 200 abandoned `pending-uploads/` older than 24h. Submission documents and `audit_logs` stay
+- Scheduler example for a later owner: `config/cleanup-scheduler.example.json` and [docs/cleanup-and-trust.md](docs/cleanup-and-trust.md). Do not apply it from a task workspace
+
+## Production safeguards
+- `GET /api/health` reports whether the process environment is `production`, `staging`, `emulator`, `unconfigured`, or `unsafe`. It does not open Firebase. `unsafe` is HTTP 503
+- `npm run ops:preflight` checks deployment files and the current environment. CI runs it with `--ci`, which fails if credentials or confirm flags are present
+- `.firebaserc` defaults to `demo-writtenboard`. Pass `--project` for any real deploy. This workspace does not deploy
+- Backup, lease, staged-media, and rollback steps: [docs/broadcast-ops.md](docs/broadcast-ops.md) (Backup and recovery). They are procedures only; no production backup is created here
 
 ## Docs
 - [Broadcast / OBS ops](docs/broadcast-ops.md)
@@ -86,7 +95,7 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 - [Auth domain branding](docs/auth-domain-branding.md)
 
 ## CI
-GitHub Actions runs type-check, lint, unit tests, production build, and Playwright smoke e2e on push/PR.
+GitHub Actions runs type-check, lint, unit tests, `ops:preflight --ci`, production build, and Playwright smoke e2e on push/PR.
 
 ```bash
 npm run test:e2e
@@ -106,6 +115,8 @@ npm run test:e2e
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
 - [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`
-- [ ] Cleanup cron scheduled and verified (`docs/cleanup-and-trust.md`)
+- [ ] `GET /api/health` is `ok` on the staging host and `npm run ops:preflight` passes
+- [ ] Cleanup dry-run (`CLEANUP_FORCE_DRY_RUN=1`) checked before any live schedule (`docs/cleanup-and-trust.md`)
+- [ ] Backup and recovery steps read (`docs/broadcast-ops.md`); production backup not taken from a task workspace
 - [ ] Custom domain DNS no longer points to `127.0.0.1` locally; Auth authorized domains updated
-- [ ] Budget alerts, App Check, backups, and legal counsel review before public launch
+- [ ] Budget alerts, App Check, an owner-operated backup, and legal counsel review before public launch

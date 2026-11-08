@@ -26,8 +26,11 @@
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { promises as fs } from 'node:fs'
-import { db, getBucket } from '../lib/firebase/admin'
 import { loadConfig, redactSecrets, type WorkerConfig } from './broadcast/config'
+import { workerHealthHttp, type WorkerHealthInput } from './broadcast/health'
+import { assertWorkerMayStart } from '../lib/ops/safeguards'
+
+type FirebaseAdmin = typeof import('../lib/firebase/admin')
 import { prepareFont, renderSlateFrame } from './broadcast/frames'
 import { WorkerLease } from './broadcast/lease'
 import { Compositor, EncoderSink, NullSink, type FrameSink } from './broadcast/output'
@@ -105,10 +108,11 @@ async function cleanWorkDir(dir: string) {
   }
 }
 
-function startHealthServer(port: number, details: () => Record<string, unknown>): Server {
+function startHealthServer(port: number, details: () => WorkerHealthInput): Server {
   const server = createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ...state, ...details() }))
+    const health = workerHealthHttp(details())
+    res.writeHead(health.status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify(health.body))
   })
   server.listen(port, () => log(`health endpoint on :${port}`))
   return server
@@ -134,7 +138,13 @@ async function finishWithRetry(
   }
 }
 
-async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: BroadcastQueue, health: Server | null) {
+async function runCompositorLoop(
+  cfg: WorkerConfig,
+  lease: WorkerLease,
+  queue: BroadcastQueue,
+  health: Server | null,
+  admin: FirebaseAdmin,
+) {
   const slate = cfg.mode === 'dry-run' ? EMPTY_FRAME : await renderSlateFrame(cfg)
   const encoder = cfg.mode === 'dry-run' ? null : new EncoderSink(cfg, (m) => log(redactSecrets(m, cfg.redact)))
   const sink: FrameSink = encoder ?? new NullSink()
@@ -184,8 +194,8 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
       let { outcome, error } = await playItem(
         {
           cfg,
-          db,
-          bucket: getBucket,
+          db: admin.db,
+          bucket: admin.getBucket,
           compositor,
           log: (m) => log(redactSecrets(m, cfg.redact)),
           onAir: (i) => queue.setOnAir(i),
@@ -238,7 +248,13 @@ async function runCompositorLoop(cfg: WorkerConfig, lease: WorkerLease, queue: B
   log('stopped')
 }
 
-async function runObsLoop(cfg: WorkerConfig, lease: WorkerLease, queue: BroadcastQueue, health: Server | null) {
+async function runObsLoop(
+  cfg: WorkerConfig,
+  lease: WorkerLease,
+  queue: BroadcastQueue,
+  health: Server | null,
+  admin: FirebaseAdmin,
+) {
   if (!cfg.obs) throw new Error('OBS config missing')
 
   let client: ObsClient | null = null
@@ -304,8 +320,8 @@ async function runObsLoop(cfg: WorkerConfig, lease: WorkerLease, queue: Broadcas
       const { outcome, error, holdingRestored } = await playItemObs(
         {
           cfg,
-          db,
-          bucket: getBucket,
+          db: admin.db,
+          bucket: admin.getBucket,
           presenter,
           log: (m) => log(redactSecrets(m, cfg.redact)),
           onAir: (i) => queue.setOnAir(i),
@@ -367,7 +383,9 @@ async function runObsLoop(cfg: WorkerConfig, lease: WorkerLease, queue: Broadcas
 
 async function main() {
   const cfg = loadConfig()
+  assertWorkerMayStart(process.env, cfg.mode)
   log(`starting in ${cfg.mode} mode as ${cfg.workerId}`)
+  const admin = await import('../lib/firebase/admin')
   await fs.mkdir(cfg.workDir, { recursive: true })
   await cleanWorkDir(cfg.workDir)
   if (cfg.mode !== 'dry-run') {
@@ -375,13 +393,17 @@ async function main() {
     await prepareFont(cfg)
   }
 
-  const lease = new WorkerLease(db, cfg, (m) => log(redactSecrets(m, cfg.redact)))
+  const lease = new WorkerLease(admin.db, cfg, (m) => log(redactSecrets(m, cfg.redact)))
   const health = cfg.healthPort
     ? startHealthServer(cfg.healthPort, () => ({
-      mode: cfg.mode,
-      leaseHeld: lease.held,
+      phase: state.phase,
+      onAir: state.onAir,
+      stopReason: state.stopReason,
       obsConnected: state.obsConnected,
       holdingRestored: state.holdingRestored,
+      encoderUp: state.encoderUp,
+      mode: cfg.mode,
+      leaseHeld: lease.held,
     }))
     : null
 
@@ -409,15 +431,15 @@ async function main() {
   lease.startRenewing((reason) => requestStop(`lease lost (${reason})`, 1))
 
   // 2. Recover anything a crashed worker left on air.
-  const queue = new BroadcastQueue(db, cfg, (m) => log(redactSecrets(m, cfg.redact)))
+  const queue = new BroadcastQueue(admin.db, cfg, (m) => log(redactSecrets(m, cfg.redact)))
   const recovered = await queue.recoverOrphans()
   if (recovered) log(`recovered ${recovered} item(s) left playing by a previous worker`)
 
   // 3. Mode-specific output / presentation path.
   if (cfg.mode === 'obs') {
-    await runObsLoop(cfg, lease, queue, health)
+    await runObsLoop(cfg, lease, queue, health, admin)
   } else {
-    await runCompositorLoop(cfg, lease, queue, health)
+    await runCompositorLoop(cfg, lease, queue, health, admin)
   }
 }
 

@@ -31,3 +31,12 @@ env:
   - variable: APP_CHECK_MODE
     value: "off"
     availability: [RUNTIME]
+  # Marks the hosted app so POST /api/cleanup/media is willing to run.
+  # Laptops and CI leave this unset. Do not set WRITTENBOARD_CONFIRM_PRODUCTION here.
+  - variable: WRITTENBOARD_RUNTIME
+    value: app-hosting
+    availability: [RUNTIME]
+  # Live deletes stay off until an owner sets this to 0 after a dry-run count.
+  - variable: CLEANUP_FORCE_DRY_RUN
+    value: "1"
+    availability: [RUNTIME]

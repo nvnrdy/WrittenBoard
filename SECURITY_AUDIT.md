@@ -26,6 +26,6 @@
 - Apply `storage.cors.json` to the staging bucket before browser signed uploads (rules deploy does not set CORS).
 - Confirm Storage bucket env matches `*.firebasestorage.app` from SDK config.
 - Legal pages remain drafts until counsel review.
-- Configure App Check, budget alerts, backups, and incident response.
+- Configure App Check, budget alerts, and incident response. Backup and recovery steps are documented in `docs/broadcast-ops.md` and have not been executed against production. Committed App Hosting config forces cleanup dry-run (`CLEANUP_FORCE_DRY_RUN=1`).
 - Legal counsel review of Terms/Privacy.
 - Consider App Check + malware scanning for production media pipelines.

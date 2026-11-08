@@ -12,6 +12,7 @@
     "test:e2e": "npm run build && playwright test",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "cleanup:media": "tsx scripts/cleanup-media.ts",
+    "ops:preflight": "tsx scripts/ops-preflight.ts",
     "worker:dev": "tsx workers/broadcast-worker.ts"
   },
   "dependencies": {

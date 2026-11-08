@@ -61,8 +61,11 @@ describe('Firebase security regression checks', () => {
     expect(preview).toContain('isCanonicalSubmissionMediaPath')
     expect(preview).toContain('responseType')
     expect(read('app/api/moderation/review/route.ts')).toContain('isCanonicalSubmissionMediaPath')
-    expect(read('app/api/cleanup/media/route.ts')).toContain('isCanonicalSubmissionMediaPath')
-    expect(read('app/api/cleanup/media/route.ts')).toContain('timingSafeEqual')
+    expect(read('lib/ops/cleanup.ts')).toContain('isCanonicalSubmissionMediaPath')
+    expect(read('lib/ops/cleanup.ts')).toContain('timingSafeEqual')
+    expect(read('lib/ops/cleanup-handler.ts')).toContain('assertCleanupHandler')
+    expect(read('lib/ops/cleanup-handler.ts')).toContain('cleanupSecretMatches')
+    expect(read('app/api/cleanup/media/route.ts')).toContain('handleCleanup')
   })
 
   it('submission route reserves the rate limit before calling moderation', () => {
@@ -110,6 +113,7 @@ describe('Firebase security regression checks', () => {
   it('broadcast worker uses Firebase and never defaults to claiming RTMP success', () => {
     // Behaviour is covered in tests/broadcast-worker.test.ts (config + finish transitions).
     expect(read('workers/broadcast-worker.ts')).toContain('firebase/admin')
+    expect(read('workers/broadcast-worker.ts')).toContain('assertWorkerMayStart')
     expect(read('workers/broadcast/config.ts')).toContain("BROADCAST_MODE || 'dry-run'")
     const t = read('workers/broadcast/transitions.ts')
     expect(t).toContain('played_dry_run')

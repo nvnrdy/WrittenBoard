@@ -7,15 +7,16 @@
   Hard isolation for THIS process:
   - Forces project demo-writtenboard (both FIREBASE_PROJECT_ID and NEXT_PUBLIC_FIREBASE_PROJECT_ID)
   - Forces Storage bucket demo-writtenboard.appspot.com (both FIREBASE_* and NEXT_PUBLIC_*)
-  - Forces Firestore emulator 127.0.0.1:8080 and Storage emulator 127.0.0.1:9199
+  - Forces Firestore emulator 127.0.0.1:8080, Auth emulator 127.0.0.1:9099, and Storage emulator 127.0.0.1:9199
+  - Auth host is set so Admin cannot fall through to production Auth. The Auth emulator does not have to be running.
   - Unsets service-account keys, ADC path, and YouTube stream settings
   - Forces BROADCAST_MODE=record (RTMP/YouTube blocked)
   - Does NOT load or modify .env.local / .firebaserc
 
   Requires branch broadcast-worker-rebuild (modular workers/broadcast/* with record mode).
 
-  Env must be set BEFORE Node loads workers/broadcast-worker.ts, which eagerly imports
-  lib/firebase/admin.ts (project = FIREBASE_PROJECT_ID || NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  Env must be set BEFORE Node loads workers/broadcast-worker.ts. The worker validates
+  that env and only then imports lib/firebase/admin.ts (project = FIREBASE_PROJECT_ID || NEXT_PUBLIC_FIREBASE_PROJECT_ID,
   bucket = FIREBASE_STORAGE_BUCKET || NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET, creds = cert or ADC).
 
 .EXAMPLE
@@ -25,6 +26,7 @@ $ErrorActionPreference = 'Stop'
 
 $ExpectedProject = 'demo-writtenboard'
 $ExpectedFirestore = '127.0.0.1:8080'
+$ExpectedAuth = '127.0.0.1:9099'
 $ExpectedStorage = '127.0.0.1:9199'
 $ExpectedBucket = 'demo-writtenboard.appspot.com'
 $ExpectedMode = 'record'
@@ -82,6 +84,7 @@ $env:GOOGLE_CLOUD_PROJECT = $ExpectedProject
 $env:FIREBASE_PROJECT_ID = $ExpectedProject
 $env:NEXT_PUBLIC_FIREBASE_PROJECT_ID = $ExpectedProject
 $env:FIRESTORE_EMULATOR_HOST = $ExpectedFirestore
+$env:FIREBASE_AUTH_EMULATOR_HOST = $ExpectedAuth
 $env:FIREBASE_STORAGE_EMULATOR_HOST = $ExpectedStorage
 $env:FIREBASE_STORAGE_BUCKET = $ExpectedBucket
 $env:NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET = $ExpectedBucket
@@ -101,7 +104,8 @@ foreach ($name in @(
   'YOUTUBE_STREAM_KEY',
   'BROADCAST_RTMP_URL',
   'CLEANUP_JOB_SECRET',
-  'OPENAI_API_KEY'
+  'OPENAI_API_KEY',
+  'WRITTENBOARD_CONFIRM_PRODUCTION'
 )) {
   Remove-Item "Env:$name" -ErrorAction SilentlyContinue
 }
@@ -111,6 +115,7 @@ Assert-ExactEnv 'NEXT_PUBLIC_FIREBASE_PROJECT_ID' $ExpectedProject
 Assert-ExactEnv 'GCLOUD_PROJECT' $ExpectedProject
 Assert-ExactEnv 'GOOGLE_CLOUD_PROJECT' $ExpectedProject
 Assert-ExactEnv 'FIRESTORE_EMULATOR_HOST' $ExpectedFirestore
+Assert-ExactEnv 'FIREBASE_AUTH_EMULATOR_HOST' $ExpectedAuth
 Assert-ExactEnv 'FIREBASE_STORAGE_EMULATOR_HOST' $ExpectedStorage
 Assert-ExactEnv 'FIREBASE_STORAGE_BUCKET' $ExpectedBucket
 Assert-ExactEnv 'NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET' $ExpectedBucket
@@ -146,6 +151,7 @@ if (-not (Test-Tcp '127.0.0.1' 9199)) {
 Write-Host 'Emulator worker launch (record only):' -ForegroundColor Cyan
 Write-Host "  project     = $ExpectedProject"
 Write-Host "  firestore   = $ExpectedFirestore"
+Write-Host "  auth        = $ExpectedAuth"
 Write-Host "  storage     = $ExpectedStorage"
 Write-Host "  bucket      = $ExpectedBucket"
 Write-Host "  mode        = $ExpectedMode"

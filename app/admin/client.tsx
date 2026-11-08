@@ -193,13 +193,15 @@ export default function AdminClient({
   function askCleanup() {
     setConfirm({
       title: 'Run media cleanup',
-      body: 'Deletes rejected/revoked media older than 30 days and abandoned pending uploads older than 24 hours.',
+      body: 'Deletes rejected or revoked canonical media older than 30 days and abandoned pending uploads older than 24 hours, at most 100 submissions and 200 pending objects. A dry-run response deletes nothing.',
       confirmLabel: 'Run cleanup',
       onConfirm: async () => {
         setBusy('cleanup')
         try {
           const j = await call('/api/cleanup/media', {})
-          setMessage(`Cleanup removed ${j.deletedObjects} objects.`)
+          setMessage(j.dryRun
+            ? `Cleanup dry-run: would remove ${j.wouldDelete} objects. Nothing was deleted.`
+            : `Cleanup removed ${j.deletedObjects} objects.`)
         } finally {
           setBusy('')
         }
