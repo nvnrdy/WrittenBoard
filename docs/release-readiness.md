@@ -6,7 +6,7 @@ Release assessment for the integrated product tree at `29155392224c04c943f88a0e7
 
 **NO-GO** for production deploy, public launch, and any livestream.
 
-This is a provisional engineering assessment. This repository does not assign that review. The coordinator assigned the read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor. Task 009 reviewed `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. That acceptance is not a production release. Medium findings from task 009 stay open. Task 012 changed `tests/release-readiness.test.ts` with this record, so that test edit needs another independent recheck.
+This is a provisional engineering assessment. This repository does not assign that review. The coordinator assigned the read-only pass over security, correctness, OBS/RTMP reliability, Firebase configuration, test coverage, regression risk, and these documents. Confirmed critical or high findings go back to Cursor. Task 009 reviewed `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked HEAD `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. That acceptance is not a production release. Task 013 fixes the three confirmed medium findings from task 009: canonical copy is pinned to the validated Storage generation, a revocation watch error aborts playback, and a signing failure releases the upload prepare quota. Task 012 changed `tests/release-readiness.test.ts` after the task 011 recheck, and this record changes again with those fixes, so the tree needs another independent recheck.
 
 No safety-critical code defect was bypassed. The NO-GO stands because the release gates in [Release blockers](#release-blockers) are still open.
 
@@ -173,11 +173,27 @@ Synthetic build configuration, process-only and not written to disk: `NEXT_PUBLI
 
 Not verified in either run: a browser PUT to a signed URL, a completed browser report submission, real OBS, real RTMP, and Node 22 CI.
 
+## Task 013 medium findings
+
+Base `6132c5073bdfc334b965cd60f6b1db4309e2a50b`. The three confirmed medium findings from task 009 are fixed in this tree. The coordinator records the implementation commit.
+
+- Canonical copy is pinned to the validated Storage generation. Metadata and bytes are read from that generation, the rewrite sends `sourceGeneration`, and the destination precondition is `ifGenerationMatch: 0`. A retry is accepted only when the destination already matches those bytes.
+- A revocation watch error aborts playback as `interrupted`. The item does not complete. OBS restores Holding. The queue is requeued when this worker still owns the claim. Callbacks after the watch closes are ignored. A partial download is removed if the read is cancelled.
+- A signing failure releases the upload prepare quota. The reservation stays inside the rate-limit transaction, so concurrent requests still cannot pass the cap together. The daily submission count is not reduced by a failed signature.
+
+`npm.cmd` for this run is `C:\Program Files\nodejs\npm.cmd`, using `C:\Program Files\nodejs\node.exe` Node v24.21.0 and npm 11.19.0. PATH also has the cursor-agent Node v24.22.1, and that binary did not run these `npm.cmd` commands. No `.env.local` was read. No emulator, build, preflight, Playwright, OBS, worker, or stream was started. Node 22 was not run.
+
+- `npm.cmd run type-check` — exit 0. `tsc --noEmit`.
+- `npm.cmd run lint` — exit 0. No ESLint warnings or errors. `next lint` printed its Next.js 16 deprecation notice.
+- `npm.cmd test` — exit 0. Vitest v2.1.9: 31 files, 321 tests, duration 32.23s. That count includes the rewrite-response destination generation pin. After this count was written, `npm.cmd test -- tests/release-readiness.test.ts` exited 0: 4 tests.
+
+The lifecycle harness can still count HTTP 500 `Could not prepare upload` as fail-closed. That does not prove a signed upload. A browser report submission remains unverified. Production recommendation stays **NO-GO**.
+
 ## Release blockers
 
 These block a production GO. They are not instructions to close them from this workspace.
 
-1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Confirmed medium findings from task 009 remain open: canonical copy without a generation match (`app/api/submissions/route.ts`), a worker watch error that only logs (`workers/broadcast/player.ts`), and upload quota charged before signing (`app/api/uploads/prepare/route.ts`). Task 012 changed `tests/release-readiness.test.ts` after that recheck, so the test edit needs another independent recheck. This is not a production GO.
+1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Task 013 resolves the three confirmed medium findings from task 009. Canonical copy is pinned to the validated Storage generation (`app/api/submissions/route.ts`). A revocation watch error aborts playback (`workers/broadcast/player.ts`). A signing failure releases the upload prepare quota (`app/api/uploads/prepare/route.ts`). Task 012 changed `tests/release-readiness.test.ts` after the task 011 recheck, and this record changes again with those fixes, so the tree needs another independent recheck. This is not a production GO.
 2. Node 22 CI has not been run on this release change.
 3. No staging project received rules, indexes, Storage rules, or CORS. The local prepare route returned HTTP 500 `Could not prepare upload` instead of a signed URL, so a browser PUT was not verified.
 4. Real OBS and real RTMP were not validated. Local `broadcast` evidence is stdin acceptance or an in-memory sink.

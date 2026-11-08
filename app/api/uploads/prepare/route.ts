@@ -16,7 +16,23 @@ export const runtime = 'nodejs'
 
 const DAY = 24 * 60 * 60 * 1000
 
+async function releaseUploadReservation(uid: string, now: number) {
+  const limitRef = db.collection('rate_limits').doc(uid)
+  await db.runTransaction(async (tx) => {
+    const rateSnap = await tx.get(limitRef)
+    const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
+    const uploadCount = last > now - DAY ? Number(rateSnap.data()?.uploadPrepareCount || 0) : 0
+    tx.set(limitRef, {
+      uploadPrepareCount: Math.max(0, uploadCount - 1),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true })
+  })
+}
+
 export async function POST(req: Request) {
+  let uploadReserved = false
+  let reservedUid: string | null = null
+  let reservedAt = 0
   try {
     await guardUserRequest(req)
     const user = await requireUser(req)
@@ -54,12 +70,18 @@ export async function POST(req: Request) {
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true })
     })
+    // The slot is held only while signing runs, so concurrent requests still see it.
+    // A signing failure releases it; a URL that was actually returned keeps it.
+    uploadReserved = true
+    reservedUid = user.uid
+    reservedAt = now
 
     const objectPath = pendingObjectPath(user.uid, randomUUID(), upload.extension)
     const expires = Date.now() + UPLOAD_URL_TTL_MS
     const signed = signedUploadRequest(upload.contentType, upload.size, expires)
     const [uploadUrl] = await getBucket().file(objectPath).getSignedUrl(signed.options)
 
+    uploadReserved = false
     return NextResponse.json({
       ok: true,
       storagePath: objectPath,
@@ -69,6 +91,9 @@ export async function POST(req: Request) {
       expiresAt: new Date(expires).toISOString(),
     })
   } catch (e: any) {
+    if (uploadReserved && reservedUid) {
+      try { await releaseUploadReservation(reservedUid, reservedAt) } catch { /* best effort */ }
+    }
     return NextResponse.json({ error: e.status ? e.message : 'Could not prepare upload' }, { status: e.status || 500 })
   }
 }

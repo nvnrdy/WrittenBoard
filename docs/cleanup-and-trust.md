@@ -71,7 +71,9 @@ Set `CLEANUP_JOB_SECRET` in App Hosting secrets/env (runtime only; not a NEXT_PU
 
 Storage rules deny every client read and write. A V4 signed URL is minted by the Admin SDK, so those rules never see the browser PUT. The prepare route therefore signs both the content type and an exact `x-goog-content-length-range` (`size,size`) after the nickname and daily caps pass. The browser must send that header back with the PUT (`prepared.headers`).
 
-Finalization refuses the object unless the path is `pending-uploads/{that-uid}/{uuid}.{ext}`, the stored length matches, and the file signature matches the declared image or video type. Only then is it copied to `submissions/{submissionId}/original`. Moderator preview signs a read URL only for that canonical path and forces an image or video `responseType`.
+The upload-attempt counter is reserved in the same transaction as those caps, before the URL is signed. Concurrent requests see that reservation. If signing fails, the attempt is released, so a request that never receives a URL does not consume the successful-upload quota. The daily submission count is left as it was.
+
+Finalization refuses the object unless the path is `pending-uploads/{that-uid}/{uuid}.{ext}`, the stored length matches, and the file signature matches the declared image or video type. The metadata, the downloaded bytes, and the rewrite all use that Storage generation. `File` is opened with `{ generation }`, which sets `sourceGeneration` on the copy, and the destination precondition is `ifGenerationMatch: 0`. A replacement uploaded after those checks is not what lands in `submissions/{submissionId}/original`, and an existing canonical object is not overwritten. A retry whose destination already contains that generation's bytes is accepted. Moderator preview signs a read URL only for that canonical path and forces an image or video `responseType`.
 
 Rejected or revoked deletes use the same canonical path. A stored `storagePath` that points anywhere else is not deleted and is not signed.
 

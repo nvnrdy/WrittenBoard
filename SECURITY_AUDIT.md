@@ -10,6 +10,7 @@
 - Session cookie creation requires a matching Origin; logout revokes refresh tokens.
 - Nickname changes read the previous claim inside a transaction; admin bootstrap no longer clears displayName.
 - Submission rate limit is reserved before OpenAI moderation; failed submissions roll the counter back and delete staged uploads.
+- Finalization copies only the Storage generation whose metadata and bytes were validated. A revocation watch error aborts playback instead of completing it. A failed upload signature releases the prepare quota.
 - Moderator media preview via signed URLs; `mark_media_reviewed` + MP4 duration parsing; WebM requires moderator-confirmed duration.
 - Reports are rate-limited, de-duplicated transactionally, and reviewable in admin.
 - Media cleanup API/script for 30-day rejected media and 24-hour abandoned pending uploads.
