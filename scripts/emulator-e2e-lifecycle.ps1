@@ -8,12 +8,13 @@
   - Forces project demo-writtenboard and loopback Auth, Firestore, and Storage
   - Forces BROADCAST_MODE=dry-run and unsets YouTube, RTMP, OBS, and record targets
   - Does NOT load .env.local / .firebaserc values into the script environment
+  - Rebuilds Next with public synthetic demo web config and the loopback Auth emulator opt-in
   - Starts emulators with firebase emulators:exec and shuts them down with the script
   - The node harness starts next start only for API and browser checks, then taskkills it
   - Does not deploy, push, start the broadcast worker, or open a real OBS/RTMP socket
+  - Does NOT load .env.local
 
 .EXAMPLE
-  npm run build
   powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
 #>
 $ErrorActionPreference = 'Stop'
@@ -42,8 +43,10 @@ function Test-TcpOpen([string]$HostName, [int]$Port) {
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
-if (-not (Test-Path -LiteralPath (Join-Path $root '.next\BUILD_ID'))) {
-  throw 'Production build is missing. Run npm run build before this harness.'
+foreach ($name in @('.env.local', '.env.production.local', '.env.development.local')) {
+  if (Test-Path -LiteralPath (Join-Path $root $name)) {
+    throw "Refusing to build: $name is present. The lifecycle harness must not load local env files."
+  }
 }
 
 $env:GCLOUD_PROJECT = $ExpectedProject
@@ -57,6 +60,13 @@ $env:FIREBASE_STORAGE_BUCKET = $ExpectedBucket
 $env:NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET = $ExpectedBucket
 $env:BROADCAST_MODE = 'dry-run'
 $env:APP_CHECK_MODE = 'off'
+# Public synthetic web config. These are not secrets. The Auth emulator accepts any API key.
+$env:NEXT_PUBLIC_FIREBASE_API_KEY = 'demo-api-key'
+$env:NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN = 'demo-writtenboard.firebaseapp.com'
+$env:NEXT_PUBLIC_FIREBASE_APP_ID = '1:000000000000:web:demo'
+$env:NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST = $ExpectedAuth
+$env:NEXT_PUBLIC_WRITTENBOARD_AUTH_EMULATOR = 'demo-loopback'
+Remove-Item Env:NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY -ErrorAction SilentlyContinue
 
 foreach ($name in @(
   'FIREBASE_PRIVATE_KEY',
@@ -74,6 +84,17 @@ foreach ($name in @(
   'WRITTENBOARD_CONFIRM_PRODUCTION'
 )) {
   Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+}
+
+$nextDir = Join-Path $root '.next'
+if (Test-Path -LiteralPath $nextDir) {
+  Remove-Item -LiteralPath $nextDir -Recurse -Force
+}
+Write-Host 'Building with public synthetic demo config (no private key, Auth emulator opt-in):' -ForegroundColor Cyan
+npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw "npm run build failed ($LASTEXITCODE)" }
+if (-not (Test-Path -LiteralPath (Join-Path $root '.next\BUILD_ID'))) {
+  throw 'Production build is missing after npm run build.'
 }
 
 foreach ($port in 8080, 9099, 9199, 4000, 4400, 3117) {

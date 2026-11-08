@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { firebaseClient } from '@/lib/firebase/client'
+import { firebaseAuthReady } from '@/lib/firebase/client'
 import { clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
@@ -51,7 +51,7 @@ export default function ReportClient({
 
     setPhase('pending')
     try {
-      const token = await firebaseClient().auth.currentUser?.getIdToken()
+      const token = await (await firebaseAuthReady()).currentUser?.getIdToken()
       if (!token) throw new Error('Sign in again to continue')
       const res = await fetch('/api/reports', {
         method: 'POST',

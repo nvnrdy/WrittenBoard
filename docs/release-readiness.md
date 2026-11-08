@@ -52,7 +52,7 @@ npm run build
 powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
 ```
 
-`npm run build` has to finish before the lifecycle script. The script forces `demo-writtenboard`, loopback Auth (`127.0.0.1:9099`), Firestore (`127.0.0.1:8080`), and Storage (`127.0.0.1:9199`), and `BROADCAST_MODE=dry-run`. It unsets credentials, stream keys, and OBS settings. It starts emulators with `firebase emulators:exec` and stops them when the command exits. The temporary `next start` is production mode, so plain HTTP cookie and session calls are rejected; mutations use bearer tokens. That process is stopped before exit.
+`scripts/emulator-e2e-lifecycle.ps1` deletes `.next` and runs `npm run build` itself, so an earlier `npm run build` is replaced. The script forces `demo-writtenboard`, loopback Auth (`127.0.0.1:9099`), Firestore (`127.0.0.1:8080`), and Storage (`127.0.0.1:9199`), and `BROADCAST_MODE=dry-run`. It unsets credentials, stream keys, and OBS settings. It starts emulators with `firebase emulators:exec` and stops them when the command exits. `firebase emulators:exec` injects `FIREBASE_CONFIG`. The harness removes that variable from the `next start` process so the demo loopback gate can open. Allowlisted `http://127.0.0.1` and `http://localhost` session cookies are accepted only while that gate is open. Every other plain HTTP origin stays rejected. Bearer tokens still skip the origin check. That `next start` process is stopped before exit.
 
 These commands do not load `.env.local`, deploy, push, start the broadcast worker, spawn ffmpeg, or open OBS or YouTube.
 
@@ -222,17 +222,35 @@ Not verified in this run: Node 22 CI, a browser PUT to a signed URL, a completed
 
 Production recommendation stays **NO-GO** for production deploy, public launch, and any livestream. The full unit suite is run again after this documentation edit. That second result is recorded in the task report, not by editing this sentence again.
 
+## Round 2 local browser path
+
+Integration base for this work is `2bdaec3197fe804ad5e2d34940d97ce4b5efda5f`. The 12 reconciled Stage 2D files were left as they are. Production V4 signing is unchanged. When the demo loopback gate is closed, `POST /api/uploads/prepare` still calls `getSignedUrl`. Without a private key that call still fails with HTTP 500 `Could not prepare upload`, and the quota reservation is released.
+
+The gate opens only for project `demo-writtenboard`, loopback hosts `127.0.0.1:8080`, `127.0.0.1:9099`, and `127.0.0.1:9199`, the demo bucket, and no service-account material, ADC path, `FIREBASE_CONFIG`, production confirm flag, `WRITTENBOARD_ENV=production`, or `WRITTENBOARD_RUNTIME=app-hosting`. An allowlisted `http://127.0.0.1` or `http://localhost` origin can set a session cookie that is not `Secure` only while the gate is open. The emulator receiver is transport `emulator-loopback` at `PUT /api/uploads/emulator-put`. It checks the grant, owner, content type, exact byte length, and `ifGenerationMatch: 0`. It is not a GCS signed URL and it does not apply `storage.cors.json`. The browser attaches its bearer token only to that same-origin path and refuses redirects. Production CSP stays as it was. A demo-loopback build adds `http://127.0.0.1:9099` to `connect-src` and omits `upgrade-insecure-requests`.
+
+Public synthetic build values, process-only and not written to disk: API key `demo-api-key`, auth domain `demo-writtenboard.firebaseapp.com`, app id `1:000000000000:web:demo`, project `demo-writtenboard`, bucket `demo-writtenboard.appspot.com`, auth emulator host `127.0.0.1:9099`, opt-in `demo-loopback`, `APP_CHECK_MODE=off`. No private key and no App Check site key.
+
+Runtime for `npm.cmd`: Node v24.21.0 at `C:\Program Files\nodejs\node.exe`, npm 11.19.0. This shell's `node -v` is v24.22.1. `where.exe node` finds only those two binaries. Node 22 is not installed. ffmpeg 9.0.2 is on PATH and was not started. No OBS Studio session was opened. No remote ingest. No `.env.local` was present or loaded.
+
+- `npm.cmd run type-check` — exit 0. `tsc --noEmit`.
+- `npm.cmd run lint` — exit 0. No ESLint warnings or errors. `next lint` printed its Next.js 16 deprecation notice.
+- `npm.cmd test` — exit 0. Vitest v2.1.9: 34 files, 339 tests, duration 38.32s.
+- `npm.cmd run ops:preflight -- --ci` — exit 0. JSON `ok` true, `classification` `unconfigured`, `credentialsConfigured` false, `deployment.ok` true, `ci.ok` true.
+- `powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1` — exit 0. The wrapper's own `npm.cmd run build` exited 0 (Next.js 15.5.28). `e2e lifecycle checks: 160/160 passed`. Included `emulator lifecycle: 33/33 passed`, security-rules `failed` 0 with 10 named client checks, and Playwright `e2e/lifecycle-ui.spec.ts` 3 passed (10.5s). A valid JPEG prepare returned HTTP 200 with transport `emulator-loopback` and a `http://127.0.0.1:3117` receiver. The PUT stored the object. Finalization moved it to the canonical submission object on the Storage emulator. The browser signed in, submitted that image, submitted a report, and a moderator resolved it. Emulators shut down with the script. One earlier build in this same pass failed while downloading a Google font; the rerun is the build counted here.
+
+`npm run test:e2e` on Node 22 was not run. Real GCS V4 signing, bucket CORS, real OBS, and real RTMP were not exercised. Production recommendation stays **NO-GO** for production deploy, public launch, and any livestream. These edits need another independent recheck.
+
 ## Release blockers
 
 These block a production GO. They are not instructions to close them from this workspace.
 
-1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Task 013 resolves the three confirmed medium findings from task 009. Canonical copy is pinned to the validated Storage generation (`app/api/submissions/route.ts`). A revocation watch error aborts playback (`workers/broadcast/player.ts`). A signing failure releases the upload prepare quota (`app/api/uploads/prepare/route.ts`). Task 014 accepted HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Task 015 validated that HEAD locally. A later product or test edit needs another independent recheck. This is not a production GO.
+1. Task 009 read `853518d3868513b964e6affeade0cf8e701db3cb`..`29155392224c04c943f88a0e7831196b36c3823b` and reported no confirmed critical or high code defect. Task 011 rechecked `11582ced79a32b9dfde313c14f284bb90b75c37f` and accepted that review: no open critical or high finding and no safety-critical defect. Task 013 resolves the three confirmed medium findings from task 009. Canonical copy is pinned to the validated Storage generation (`app/api/submissions/route.ts`). A revocation watch error aborts playback (`workers/broadcast/player.ts`). A signing failure releases the upload prepare quota (`app/api/uploads/prepare/route.ts`). Task 014 accepted HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Task 015 validated that HEAD locally. Round 2 changes after `2bdaec3197fe804ad5e2d34940d97ce4b5efda5f` need another independent recheck. This is not a production GO.
 2. Node 22 CI has not been run on this release change.
-3. No staging project received rules, indexes, Storage rules, or CORS. The local prepare route returned HTTP 500 `Could not prepare upload` instead of a signed URL, so a browser PUT was not verified.
+3. No staging project received rules, indexes, Storage rules, or CORS. Real V4 signing still needs a staging service-account private key. The demo emulator-loopback receiver is not a GCS signed PUT and does not apply bucket CORS. The round 2 harness finalized a JPEG on the Storage emulator, including the generation-pinned canonical move. Real GCS was not contacted.
 4. Real OBS and real RTMP were not validated. Local `broadcast` evidence is stdin acceptance or an in-memory sink.
 5. App Check is `off`. Public launch wants `enforce` only after a real submit, report, and sign-in succeed with the site key.
 6. Cleanup scheduling, backup, budget alerts, and counsel review have not been executed. The committed cleanup path stays a dry-run.
-7. The lifecycle browser path does not submit the report form. Local smoke passed 4 tests, including signed-out redirects. CI `npm run test:e2e` on Node 22 was not run.
+7. CI `npm run test:e2e` on Node 22 was not run. On the demo emulator, the round 2 browser path signs in, uploads through emulator-loopback, submits a report, and a moderator resolves it. The Task 015 record remains: the lifecycle browser path does not submit the report form.
 
 ## Claude review handoff
 
@@ -249,4 +267,4 @@ Task 009 reviewed the integrated range `853518d3868513b964e6affeade0cf8e701db3cb
 | Safeguards | `lib/ops/safeguards.ts`, `lib/ops/recovery.ts`, `scripts/ops-preflight.ts`, `scripts/poll-rollout.ps1`, `scripts/schedule-cleanup.example.sh` |
 | Documentation | this file, `README.md`, `docs/broadcast-ops.md`, `docs/cleanup-and-trust.md`, `.env.example` |
 
-Known limits to weigh, not to re-test against production: in-memory encoder and OBS fakes, no Node 22 run in this workspace, lifecycle browser Confirm not completed, App Check off, CORS not applied to a bucket, and no owner backup. `scripts/poll-rollout.ps1` still contains a production URL; the new guard has to stay ahead of `gcloud auth`.
+Known limits to weigh, not to re-test against production: in-memory encoder and OBS fakes, no Node 22 run in this workspace, App Check off, CORS not applied to a bucket, no owner backup, and no GCS V4 signed PUT. The round 2 demo lifecycle path does sign in, upload through emulator-loopback, submit a report, and resolve it. `scripts/poll-rollout.ps1` still contains a production URL; the new guard has to stay ahead of `gcloud auth`.

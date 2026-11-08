@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers'
 import { adminAuth } from './admin'
 import type { DecodedIdToken } from 'firebase-admin/auth'
+import { demoLoopbackEmulatorGate, gatedLoopbackHttpOrigin, sessionCookieSecure, type EmulatorEnv } from './emulator-gate'
 
 export const SESSION_COOKIE = '__session'
 
@@ -44,16 +45,16 @@ export function logAuthReject(
   console.warn('[auth]', JSON.stringify(safe))
 }
 
-export function getAllowedOrigins(): Set<string> {
+export function getAllowedOrigins(env: EmulatorEnv = process.env): Set<string> {
   const allowed = new Set<string>(DEFAULT_ALLOWED_ORIGINS)
-  const extra = process.env.ALLOWED_ORIGINS
+  const extra = env.ALLOWED_ORIGINS
   if (extra) {
     for (const part of extra.split(',')) {
       const trimmed = part.trim()
       if (trimmed) allowed.add(trimmed.replace(/\/$/, ''))
     }
   }
-  if (process.env.NODE_ENV !== 'production') {
+  if (env.NODE_ENV !== 'production') {
     allowed.add('http://localhost:3000')
     allowed.add('http://127.0.0.1:3000')
   }
@@ -68,7 +69,7 @@ export function getAllowedOrigins(): Set<string> {
  * public host (writtenboard.com / *.hosted.app). That mismatch returned HTTP 403 for all
  * legitimate browser session creates.
  */
-export function assertSameOrigin(req: Request) {
+export function assertSameOrigin(req: Request, env: EmulatorEnv = process.env) {
   const originHeader = req.headers.get('origin')
   if (!originHeader) {
     logAuthReject('assertSameOrigin', 'missing_origin')
@@ -84,7 +85,7 @@ export function assertSameOrigin(req: Request) {
   }
 
   const normalized = origin.origin
-  const allowed = getAllowedOrigins()
+  const allowed = getAllowedOrigins(env)
   if (!allowed.has(normalized)) {
     logAuthReject('assertSameOrigin', 'origin_not_allowed', {
       originHost: origin.host,
@@ -94,11 +95,19 @@ export function assertSameOrigin(req: Request) {
     throw authError('Invalid origin', 403, 'origin_not_allowed')
   }
 
-  if (origin.protocol !== 'https:' && process.env.NODE_ENV === 'production') {
-    logAuthReject('assertSameOrigin', 'origin_insecure', { originHost: origin.host })
+  if (origin.protocol !== 'https:' && env.NODE_ENV === 'production' && !gatedLoopbackHttpOrigin(normalized, env)) {
+    const host = origin.hostname.toLowerCase()
+    const loopback = origin.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')
+    const gate = loopback ? demoLoopbackEmulatorGate(env) : null
+    logAuthReject('assertSameOrigin', 'origin_insecure', {
+      originHost: origin.host,
+      ...(gate && !gate.ok ? { gate: gate.reason } : {}),
+    })
     throw authError('Invalid origin', 403, 'origin_insecure')
   }
 }
+
+export { sessionCookieSecure }
 
 /**
  * Cookie-authenticated API calls must come from an allowlisted Origin.

@@ -108,14 +108,13 @@ GitHub Actions runs type-check, lint, unit tests, `ops:preflight --ci`, producti
 npm run test:e2e
 ```
 
-Signed-out `/report` and `/admin` redirect to `/auth` in that smoke run. The full local lifecycle is separate and needs a build first:
+Signed-out `/report` and `/admin` redirect to `/auth` in that smoke run. The full local lifecycle rebuilds the app itself:
 
 ```powershell
-npm run build
 powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
 ```
 
-That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. RTMP and OBS failures use in-memory fakes. The temporary `next start` process is production mode, so plain HTTP cookie and session calls are rejected; the harness mints Auth emulator session cookies for the browser and uses bearer tokens for API mutations. That process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
+That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. It rebuilds with a public synthetic web config and connects the browser to the Auth emulator at `127.0.0.1:9099`. Allowlisted loopback HTTP sessions work only while that demo gate is on. Upload bytes in that run go to the emulator-loopback receiver, which is not a GCS V4 signed URL and does not verify bucket CORS. The round 2 run exited 0 with 160/160 lifecycle checks, including a browser sign-in, image upload, report, and moderator resolve. RTMP and OBS failures use in-memory fakes. The temporary `next start` process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
 
 ## Staging checklist
 - [ ] `package-lock.json` committed after `npm install`

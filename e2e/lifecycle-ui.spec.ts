@@ -1,13 +1,13 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
 /**
  * Signed-in report and ops console checks.
- * Started only by scripts/emulator-e2e-lifecycle.ps1, which serves the app
- * against local emulators and deletes the fixture file when it exits.
- * Confirm/submit is not completed here: the production bundle has no web
- * Firebase config, and this suite must not rebuild it against the emulator.
- * The harness covers those mutations over HTTP.
+ * Started only by scripts/emulator-e2e-lifecycle.ps1, which rebuilds the app
+ * with public synthetic demo config, serves it on the loopback emulators,
+ * and deletes the fixture file when it exits.
+ * The signed-in test uses the real auth form, report API, and moderator API.
+ * It does not intercept responses.
  */
 const enabled = process.env.E2E_LIFECYCLE === '1'
 
@@ -16,6 +16,10 @@ type Fixture = {
   visitorCookie: string
   moderatorCookie: string
   visitorEmail: string
+  visitorBEmail: string
+  moderatorEmail: string
+  password: string
+  browserReportDetails: string
   pendingText: string
   reportDetails: string
   queueName: string
@@ -73,7 +77,7 @@ test.describe('emulator lifecycle UI', () => {
     await page.locator('#report-reason').selectOption('spam')
     await page.getByRole('button', { name: 'Submit report' }).click()
     await expect(page.getByRole('heading', { name: 'Report received for review' })).toHaveCount(0)
-    await expect(formError).toContainText('Firebase client configuration is incomplete')
+    await expect(formError).toContainText('Sign in again to continue')
 
     await page.goto('/admin')
     await expect(page).toHaveURL(/\/$/)
@@ -118,4 +122,74 @@ test.describe('emulator lifecycle UI', () => {
     await page.getByRole('button', { name: 'Revoke…' }).click()
     await expect(page.locator('p.wa-status')).toContainText('Enter a valid submission ID')
   })
+
+  test('visitor signs in, submits an image and a report, and a moderator resolves it', async ({ page }) => {
+    test.setTimeout(90_000)
+    const fixture = loadFixture()
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+
+    await signIn(page, fixture.visitorBEmail, fixture.password)
+    await expect(page.getByText(fixture.visitorBEmail)).toBeVisible()
+
+    await page.goto('/submit')
+    await page.getByRole('button', { name: 'Image', exact: true }).click()
+    await page.getByLabel('Choose image').setInputFiles({
+      name: 'tiny.jpg',
+      mimeType: 'image/jpeg',
+      buffer: jpeg,
+    })
+    await page.getByRole('button', { name: 'Submit for review' }).click()
+    await expect(page.getByRole('heading', { name: 'Submitted for review' })).toBeVisible({ timeout: 20_000 })
+
+    await page.goto(`/report?submission=${fixture.submissionId}`)
+    await expect(page.getByLabel('Submission ID')).toHaveValue(fixture.submissionId)
+    const formError = page.locator('form.wa-card p.wa-status-err')
+
+    await page.getByLabel('Submission ID').fill('not-a-uuid')
+    await page.locator('#report-reason').selectOption('spam')
+    await page.getByRole('button', { name: 'Submit report' }).click()
+    await expect(formError).toContainText('Enter a valid submission ID')
+    await expect(page.getByRole('heading', { name: 'Report received for review' })).toHaveCount(0)
+
+    await page.getByLabel('Submission ID').fill(fixture.submissionId)
+    await page.locator('#report-reason').selectOption('')
+    await page.getByRole('button', { name: 'Submit report' }).click()
+    await expect(formError).toContainText('Choose a reason')
+
+    await page.locator('#report-reason').selectOption('spam')
+    await page.getByLabel('Details').fill(fixture.browserReportDetails)
+    await page.getByRole('button', { name: 'Submit report' }).click()
+    await expect(page.getByRole('heading', { name: 'Report received for review' })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText(/do not confirm whether that submission exists/)).toBeVisible()
+    await expect(page.getByText(fixture.visitorEmail)).toHaveCount(0)
+    await expect(page.getByText(fixture.visitorBEmail)).toHaveCount(0)
+    await expect(page.getByText(fixture.moderatorEmail)).toHaveCount(0)
+
+    await page.locator('.sn-desktop').getByRole('button', { name: 'Sign Out' }).click()
+    await expect(page).toHaveURL(/\/$/)
+
+    await signIn(page, fixture.moderatorEmail, fixture.password)
+    await page.goto('/admin')
+    await expect(page.getByRole('heading', { name: 'Ops console' })).toBeVisible()
+    const reportCard = page.locator('.wa-item', { hasText: fixture.browserReportDetails })
+    await expect(reportCard).toBeVisible()
+    await expect(reportCard).not.toContainText(fixture.visitorBEmail)
+    await reportCard.getByRole('button', { name: 'Resolve' }).click()
+    const dialog = page.locator('.wa-card', { has: page.getByRole('heading', { name: 'Resolve report' }) })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByText(/does not remove the submission from the air/)).toBeVisible()
+    await dialog.getByLabel('Notes').fill('browser review')
+    await dialog.getByRole('button', { name: 'Resolve' }).click()
+    await expect(page.locator('.wa-item', { hasText: fixture.browserReportDetails })).toHaveCount(0)
+    await expect(page.getByText(fixture.visitorBEmail)).toHaveCount(0)
+  })
 })
+
+async function signIn(page: Page, email: string, password: string) {
+  await page.goto('/auth')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await expect(page).toHaveURL(/\/profile/, { timeout: 20_000 })
+}

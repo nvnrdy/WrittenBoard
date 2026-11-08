@@ -2,7 +2,7 @@
  * A failed signature must not consume a successful upload attempt.
  * Concurrent requests still share one transactional counter. No network.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Timestamp } from 'firebase-admin/firestore'
 import { FakeFirestore } from './helpers/fake-firestore'
 
@@ -57,6 +57,16 @@ const UID = 'user_1'
 let fake: FakeFirestore
 
 beforeEach(async () => {
+  for (const key of [
+    'FIREBASE_PROJECT_ID',
+    'GCLOUD_PROJECT',
+    'GOOGLE_CLOUD_PROJECT',
+    'NEXT_PUBLIC_FIREBASE_PROJECT_ID',
+    'FIRESTORE_EMULATOR_HOST',
+    'FIREBASE_AUTH_EMULATOR_HOST',
+    'FIREBASE_STORAGE_EMULATOR_HOST',
+    'FIREBASE_PRIVATE_KEY',
+  ]) vi.stubEnv(key, '')
   fake = new FakeFirestore()
   h.db = fake
   h.actor = { uid: UID }
@@ -69,6 +79,10 @@ beforeEach(async () => {
     count: 0,
     uploadPrepareCount: 0,
   })
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
 })
 
 function prepare(body: unknown = { type: 'image', contentType: 'image/jpeg', size: 128 }) {
@@ -107,6 +121,7 @@ describe('upload prepare quota', () => {
     expect(retried.status).toBe(200)
     const body = await retried.json()
     expect(body.ok).toBe(true)
+    expect(body.transport).toBe('gcs-v4')
     expect(body.uploadUrl).toBe('https://signed.example/upload')
     expect(String(body.storagePath)).toMatch(/^pending-uploads\/user_1\/[0-9a-f-]+\.jpg$/)
     expect(limits()).toMatchObject({ count: 0, uploadPrepareCount: 1 })

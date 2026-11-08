@@ -30,6 +30,12 @@ import {
 import { BroadcastQueue, type ClaimedItem } from '../workers/broadcast/queue'
 import { WorkerLease } from '../workers/broadcast/lease'
 import type { ObsPresenter } from '../workers/broadcast/obs/presenter'
+import {
+  DEMO_AUTH_EMULATOR_HOST,
+  DEMO_FIRESTORE_EMULATOR_HOST,
+  DEMO_STORAGE_EMULATOR_HOST,
+  EMULATOR_UPLOAD_TRANSPORT,
+} from '../lib/firebase/emulator-gate'
 import { reportDocId } from '../lib/reports/ids'
 import { REPORT_RECEIVED_MESSAGE } from '../lib/reports/policy'
 
@@ -60,6 +66,7 @@ let adminAuth: Auth
 let visitorCookie = ''
 let moderatorCookie = ''
 let fixtureFile = ''
+let browserPendingId = ''
 
 const log = (message: string) => console.log(`[e2e] ${message}`)
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -171,15 +178,23 @@ async function runNodeScript(script: string, timeoutMs: number) {
 
 function startNext() {
   const bin = path.join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next')
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PORT: String(PORT),
+    ALLOWED_ORIGINS: ORIGIN,
+    APP_CHECK_MODE: 'off',
+    NODE_ENV: 'production',
+    // emulators:exec may rewrite these to localhost. The gate accepts only 127.0.0.1.
+    FIRESTORE_EMULATOR_HOST: DEMO_FIRESTORE_EMULATOR_HOST,
+    FIREBASE_AUTH_EMULATOR_HOST: DEMO_AUTH_EMULATOR_HOST,
+    FIREBASE_STORAGE_EMULATOR_HOST: DEMO_STORAGE_EMULATOR_HOST,
+  }
+  // The CLI injects FIREBASE_CONFIG (project metadata, not a key) into this script.
+  // Any FIREBASE_CONFIG keeps the demo loopback gate closed. Drop it for next only.
+  delete env.FIREBASE_CONFIG
   const child = spawn(process.execPath, [bin, 'start', '-H', '127.0.0.1', '-p', String(PORT)], {
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      ALLOWED_ORIGINS: ORIGIN,
-      APP_CHECK_MODE: 'off',
-      NODE_ENV: 'production',
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -256,6 +271,45 @@ async function api(pathname: string, opts: {
     try { body = JSON.parse(text) as Json } catch { body = { raw: text.slice(0, 120) } }
   }
   return { status: res.status, body, headers: res.headers }
+}
+
+function uploadHeaders(body: Json): Record<string, string> {
+  const headers = body.headers
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    throw new Error('prepare response is missing upload headers')
+  }
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(headers)) {
+    if (typeof value !== 'string') throw new Error('prepare response header is not a string')
+    out[key] = value
+  }
+  return out
+}
+
+/** PUT bytes only to the demo loopback receiver. Refuses any other URL. */
+async function putEmulator(uploadUrl: string, token: string, bytes: Buffer, headers: Record<string, string>) {
+  const target = new URL(uploadUrl)
+  if (target.protocol !== 'http:' || (target.hostname !== '127.0.0.1' && target.hostname !== 'localhost')) {
+    throw new Error('Refusing emulator put: URL is not loopback HTTP')
+  }
+  if (target.pathname !== '/api/uploads/emulator-put') {
+    throw new Error('Refusing emulator put: path is not the emulator transport')
+  }
+  const res = await fetch(target, {
+    method: 'PUT',
+    redirect: 'error',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...headers,
+    },
+    body: new Blob([new Uint8Array(bytes)]),
+  })
+  const text = await res.text()
+  let body: Json = {}
+  if (text) {
+    try { body = JSON.parse(text) as Json } catch { body = { raw: text.slice(0, 120) } }
+  }
+  return { status: res.status, body }
 }
 
 function expectHttp(name: string, status: number, expected: number, body: Json) {
@@ -413,8 +467,8 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
     origin: ORIGIN,
     body: { type: 'text', content: 'hello from nobody' },
   })
-  expectHttp('production refuses an insecure cookie origin before auth', anon.status, 403, anon.body)
-  check('insecure origin is rejected as an invalid origin', anon.body.error === 'Invalid origin', String(anon.body.error || ''))
+  expectHttp('allowlisted loopback without credentials is unauthorized', anon.status, 401, anon.body)
+  check('missing credentials are not reported as an insecure origin', anon.body.error === 'Authentication required', String(anon.body.error || ''))
 
   const badBearer = await api('/api/submissions', {
     method: 'POST',
@@ -443,10 +497,16 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
     origin: ORIGIN,
     body: { idToken: visitorToken },
   })
-  expectHttp('production refuses an insecure session origin', session.status, 403, session.body)
-  check('insecure session names origin_insecure', session.body.reason === 'origin_insecure', String(session.body.reason || ''))
-  // next start is production, so plain HTTP cannot pass the origin check.
-  // The Auth emulator still mints the cookies the browser and SSR use.
+  expectHttp('gated loopback session is accepted on the demo emulator', session.status, 200, session.body)
+  check('gated session is the visitor', session.body.uid === VISITOR, String(session.body.uid || ''))
+  const setCookies = typeof session.headers.getSetCookie === 'function' ? session.headers.getSetCookie() : []
+  const sessionCookieHeader = setCookies.find((value) => value.startsWith('__session=')) || ''
+  check(
+    'loopback session cookie is present and not Secure',
+    sessionCookieHeader.startsWith('__session=') && !/;\s*Secure\b/i.test(sessionCookieHeader),
+  )
+  // SSR fixtures still use Auth emulator session cookies minted here.
+  // The browser sign-in test creates its own cookie through POST /api/auth/session.
   visitorCookie = await adminAuth.createSessionCookie(visitorToken, { expiresIn: 5 * 24 * 60 * 60 * 1000 })
   moderatorCookie = await adminAuth.createSessionCookie(moderatorToken, { expiresIn: 5 * 24 * 60 * 60 * 1000 })
   const visitorSession = await adminAuth.verifySessionCookie(visitorCookie, true)
@@ -469,7 +529,13 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
   expectHttp('second visitor profile is created', profileB.status, 200, profileB.body)
 
   const cookieList = await api('/api/submissions', { cookie: visitorCookie, origin: ORIGIN })
-  expectHttp('cookie call on plain HTTP stays forbidden in production', cookieList.status, 403, cookieList.body)
+  expectHttp('allowlisted loopback cookie can list submissions', cookieList.status, 200, cookieList.body)
+  check(
+    'submission list hides storage paths',
+    Array.isArray(cookieList.body.items) && !JSON.stringify(cookieList.body.items).includes('storagePath'),
+  )
+  const cookieForeign = await api('/api/submissions', { cookie: visitorCookie, origin: 'https://evil.example' })
+  expectHttp('cookie call from a foreign origin is rejected', cookieForeign.status, 403, cookieForeign.body)
 
   const nick = await api('/api/profile/nickname', {
     token: visitorToken,
@@ -509,7 +575,7 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
     origin: ORIGIN,
     body: { type: 'image', contentType: 'image/jpeg', size: 100 },
   })
-  expectHttp('plain HTTP upload prepare is forbidden before auth', anonPrepare.status, 403, anonPrepare.body)
+  expectHttp('allowlisted loopback upload prepare without credentials is unauthorized', anonPrepare.status, 401, anonPrepare.body)
   const badPrepare = await api('/api/uploads/prepare', {
     method: 'POST',
     token: 'not-a-token',
@@ -528,15 +594,43 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
     !/youtube\.com|googleapis\.com|storage\.googleapis\.com/.test(preparedBlob),
     preparedBlob.slice(0, 160),
   )
-  if (prepared.status === 201) {
-    const storagePath = String(prepared.body.storagePath || '')
-    const uploadUrl = String(prepared.body.uploadUrl || '')
-    check('prepared path is owned by the visitor', storagePath.startsWith(`pending-uploads/${VISITOR}/`), storagePath)
-    check('prepared upload URL is loopback', /127\.0\.0\.1|localhost/.test(uploadUrl), uploadUrl.slice(0, 120))
-  } else {
-    log(`NOTE signed URL minting returned HTTP ${prepared.status}; byte finalization still covers the upload`)
-    check('valid prepare failed closed without an external URL', prepared.status >= 400, `HTTP ${prepared.status}`)
-  }
+  expectHttp('emulator prepare is accepted', prepared.status, 200, prepared.body)
+  const storagePath = String(prepared.body.storagePath || '')
+  const uploadUrl = String(prepared.body.uploadUrl || '')
+  check('prepared path is owned by the visitor', storagePath.startsWith(`pending-uploads/${VISITOR}/`), storagePath)
+  check(
+    'emulator upload transport is loopback and is not a GCS signed URL',
+    prepared.body.transport === EMULATOR_UPLOAD_TRANSPORT && /127\.0\.0\.1|localhost/.test(uploadUrl) && uploadUrl.includes('/api/uploads/emulator-put'),
+    String(prepared.body.transport || ''),
+  )
+  const preparedHeaders = uploadHeaders(prepared.body)
+  check(
+    'emulator prepare pins the exact content length',
+    preparedHeaders['Content-Type'] === 'image/jpeg' && preparedHeaders['x-goog-content-length-range'] === `${JPEG.length},${JPEG.length}`,
+  )
+  const put = await putEmulator(uploadUrl, visitorToken, JPEG, preparedHeaders)
+  expectHttp('emulator put stored the jpeg', put.status, 200, put.body)
+  check('emulator put names the loopback transport', put.body.transport === EMULATOR_UPLOAD_TRANSPORT, String(put.body.transport || ''))
+  const [uploaded] = await admin.getBucket().file(storagePath).exists()
+  check('emulator put object exists before finalization', uploaded === true)
+  let emulatorPath = storagePath
+
+  const mismatch = await api('/api/uploads/prepare', {
+    token: visitorToken,
+    method: 'POST',
+    body: { type: 'image', contentType: 'image/jpeg', size: JPEG.length },
+  })
+  expectHttp('second emulator prepare is accepted', mismatch.status, 200, mismatch.body)
+  const mismatchPath = String(mismatch.body.storagePath || '')
+  const mismatchPut = await putEmulator(
+    String(mismatch.body.uploadUrl || ''),
+    visitorToken,
+    Buffer.concat([JPEG, Buffer.from([0])]),
+    uploadHeaders(mismatch.body),
+  )
+  expectHttp('emulator put rejects a different body length', mismatchPut.status, 400, mismatchPut.body)
+  const [mismatchExists] = await admin.getBucket().file(mismatchPath).exists()
+  check('rejected emulator put did not write the object', mismatchExists === false)
 
   const beforeInvalid = await submissionCount(VISITOR)
   const junkPath = await savePending(VISITOR, Buffer.from('not-a-jpeg'), 'image/jpeg')
@@ -568,7 +662,8 @@ async function runApi(authHost: string, visitorToken: string, visitorBToken: str
   expectHttp('blank text is rejected', blank.status, 400, blank.body)
   check('blank text rolls the daily counter back', await submissionCount(VISITOR) === beforeInvalid)
 
-  const imagePath = await savePending(VISITOR, JPEG, 'image/jpeg')
+  const imagePath = emulatorPath
+  check('finalization uses the emulator put object', imagePath.startsWith(`pending-uploads/${VISITOR}/`), imagePath)
   const image = await api('/api/submissions', {
     token: visitorToken,
     method: 'POST',
@@ -1137,6 +1232,7 @@ async function seedBrowserFixture() {
     createdAt: now,
     updatedAt: now,
   })
+  browserPendingId = pendingId
   const uiReportId = reportDocId(VISITOR, pendingId)
   await db.collection('reports').doc(uiReportId!).set({
     reporterUid: VISITOR,
@@ -1152,6 +1248,10 @@ async function seedBrowserFixture() {
     visitorCookie,
     moderatorCookie,
     visitorEmail: VISITOR_EMAIL,
+    visitorBEmail: VISITOR_B_EMAIL,
+    moderatorEmail: MODERATOR_EMAIL,
+    password: PASSWORD,
+    browserReportDetails: 'e2e-browser-report-marker',
     pendingText: 'e2e-ui-pending-marker',
     reportDetails: 'e2e-ui-report-marker',
     queueName: 'e2e_ui_queue',
@@ -1182,10 +1282,39 @@ async function runPlaywright() {
   const code = await Promise.race([
     onceExit(child),
     new Promise<number>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('lifecycle browser checks exceeded 180000ms')), 180_000)
+      timer = setTimeout(() => reject(new Error('lifecycle browser checks exceeded 240000ms')), 240_000)
     }),
   ]).finally(() => { if (timer) clearTimeout(timer) })
   check('lifecycle browser checks exited 0', code === 0, `exit ${code}`)
+}
+
+async function verifyBrowserResults() {
+  const reportId = reportDocId(VISITOR_B, browserPendingId)
+  check('browser report id is safe', Boolean(reportId), reportId || '')
+  const report = await db.collection('reports').doc(reportId!).get()
+  const data = report.data() || {}
+  check(
+    'browser report was submitted and resolved',
+    data.status === 'resolved' && data.resolvedBy === MODERATOR && data.details === 'e2e-browser-report-marker',
+    String(data.status || 'missing'),
+  )
+  check('browser report document has no email', !JSON.stringify(data).includes('@'))
+  const audits = await db.collection('audit_logs').where('targetId', '==', reportId).get()
+  check(
+    'browser resolve wrote an audit entry',
+    audits.docs.some((doc) => doc.data().action === 'report_resolved' && doc.data().actorUid === MODERATOR),
+  )
+  const subs = await db.collection('submissions').where('userId', '==', VISITOR_B).get()
+  const image = subs.docs.find((doc) => doc.data().type === 'image')
+  const imageData = image?.data() || {}
+  const canonical = image ? `submissions/${image.id}/original` : ''
+  check(
+    'browser image submission is pending moderation',
+    imageData.status === 'pending_moderation' && imageData.storagePath === canonical,
+    String(imageData.status || 'missing'),
+  )
+  const [canonicalExists] = image ? await admin.getBucket().file(canonical).exists() : [false]
+  check('browser image was finalized on the storage emulator', canonicalExists === true)
 }
 
 async function cleanup() {
@@ -1206,8 +1335,8 @@ function printSummary() {
       api: 'session, profile, nickname, text, image finalize, invalid upload, approve, report, resolve, revoke',
       emulator: 'Auth, Firestore, Storage, scripts/emulator-lifecycle-test.ts, scripts/emulator-security-rules.ts',
       fake: 'RTMP outage, backpressure, reconnect, stale generation, stale claim, shutdown abort, OBS Holding, unhealthy presenter, queue recovery',
-      browser: 'signed-in report validation and ops console dialogs; signed-out redirects run in e2e/smoke.spec.ts',
-      gap: 'Production next start rejects plain HTTP cookie and session origins, so those calls are asserted as 403 and session cookies are minted on the Auth emulator for browser SSR. The production bundle cannot mint a client ID token, so browser Confirm is cancelled. Mutations use bearer tokens over HTTP. Signed URL minting needs no production credentials. No ffmpeg, OBS socket, or YouTube connection.',
+      browser: 'email sign-in, report validation, real report submission, confirmation, moderator resolve, and an image upload through the emulator-loopback transport; signed-out redirects run in e2e/smoke.spec.ts',
+      gap: 'The emulator-loopback upload is not a GCS V4 signed PUT and does not apply bucket CORS. Real signing still needs a staging service-account private key. Allowlisted loopback HTTP sessions are accepted only while the demo emulator gate is on. No ffmpeg, OBS socket, or YouTube connection.',
     },
   }))
 }
@@ -1254,6 +1383,7 @@ async function main() {
     await runNodeScript('scripts/emulator-security-rules.ts', 240_000)
     await seedBrowserFixture()
     await runPlaywright()
+    await verifyBrowserResults()
     printSummary()
   } finally {
     rmSync(workDir, { recursive: true, force: true })
