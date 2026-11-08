@@ -101,6 +101,15 @@ GitHub Actions runs type-check, lint, unit tests, `ops:preflight --ci`, producti
 npm run test:e2e
 ```
 
+Signed-out `/report` and `/admin` redirect to `/auth` in that smoke run. The full local lifecycle is separate and needs a build first:
+
+```powershell
+npm run build
+powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
+```
+
+That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. RTMP and OBS failures use in-memory fakes. The temporary `next start` process is production mode, so plain HTTP cookie and session calls are rejected; the harness mints Auth emulator session cookies for the browser and uses bearer tokens for API mutations. That process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
+
 ## Staging checklist
 - [ ] `package-lock.json` committed after `npm install`
 - [ ] type-check, lint, unit tests, production build pass
@@ -112,6 +121,7 @@ npm run test:e2e
 - [ ] `APP_CHECK_MODE=enforce` after the App Check site key is live
 - [ ] Revoke from `/admin` verified in staging for a queued, a playing and an already-aired item (off air, never re-queued, media purged)
 - [ ] Report form at `/report` and moderator resolve/dismiss verified on staging
+- [ ] Local `scripts/emulator-e2e-lifecycle.ps1` passed against demo emulators (no production project)
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
 - [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`
