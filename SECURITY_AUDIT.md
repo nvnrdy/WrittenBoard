@@ -19,7 +19,7 @@
 - Fonts, headers, CSP connect-src, legal copy, and security tests updated.
 
 ## Still required before public launch
-- Read `docs/release-readiness.md`. The current recommendation is a provisional NO-GO for production deploy, public launch, and any livestream. Independent Claude review is still required.
+- Read `docs/release-readiness.md`. The current recommendation is a provisional NO-GO for production deploy, public launch, and any livestream. Task 014 accepted the independent review of HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Production stays NO-GO until the gates in that file are closed.
 - Install dependencies and commit the lockfile in CI.
 - Deploy rules/indexes to a separate staging Firebase project and run end-to-end tests there.
 - Install ffmpeg and verify RTMP mode against an unlisted stream (see `docs/broadcast-ops.md`).

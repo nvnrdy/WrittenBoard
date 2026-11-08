@@ -97,7 +97,7 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 
 ## Release readiness
 
-[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, and the handoff for independent review. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign or complete that review. CI remains Node 22; a local run on another Node version does not replace it.
+[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, and the task 014 review verdict. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign that review. CI remains Node 22; a local run on another Node version does not replace it.
 
 `scripts/poll-rollout.ps1` contacts production App Hosting and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`. `scripts/schedule-cleanup.example.sh` sends `dryRun=1` and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`. Leave that variable empty here.
 
