@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Readable } from 'node:stream'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Timestamp, type Firestore } from 'firebase-admin/firestore'
@@ -10,6 +10,7 @@ import { BroadcastQueue } from '../workers/broadcast/queue'
 import { WorkerLease } from '../workers/broadcast/lease'
 import { Compositor, NullSink } from '../workers/broadcast/output'
 import { EMPTY_FRAME, playItem, type PlayerDeps } from '../workers/broadcast/player'
+import { StillSource } from '../workers/broadcast/frames'
 
 const silent = () => undefined
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -39,6 +40,31 @@ async function seed(id: string, opts: { type?: string; status?: string; userId?:
     status: 'queued',
     createdAt: Timestamp.fromMillis(Date.now() - 60_000),
   })
+}
+
+type WatchHandler = {
+  next: (snap: { exists: boolean; data: () => Record<string, unknown> | undefined }) => void
+  error?: (err: Error) => void
+}
+
+function watchable(store: FakeFirestore) {
+  const handlers: WatchHandler[] = []
+  const watched = {
+    collection(name: string) {
+      return {
+        doc(id: string) {
+          const ref = store.collection(name).doc(id)
+          return {
+            onSnapshot(next: WatchHandler['next'], error?: WatchHandler['error']) {
+              handlers.push({ next, error })
+              return ref.onSnapshot(next, error)
+            },
+          }
+        },
+      }
+    },
+  }
+  return { db: watched as unknown as Firestore, handlers }
 }
 
 function deps(bucketFile?: () => NodeJS.ReadableStream): PlayerDeps {
@@ -346,6 +372,70 @@ describe('broadcast worker flow', () => {
     expect(await queue.recoverOrphans()).toBe(1)
     expect(fake.peek('broadcast_queue/s1')).toMatchObject({ status: 'queued', claimId: null })
     expect(fake.peek('system/settings')).toMatchObject({ currentSubmissionId: null })
+  })
+
+  it('a watch error during playback aborts, cleans up, and requeues', async () => {
+    await seed('s1', { type: 'image', storagePath: 'media/s1', mimeType: 'image/png' })
+    const queue = new BroadcastQueue(db, cfg, silent)
+    const item = (await queue.claimNext())!
+    const { db: watched, handlers } = watchable(fake)
+    const logs: string[] = []
+    const started = Date.now()
+    const playing = playItem({
+      ...deps(),
+      db: watched,
+      log: (m) => logs.push(m),
+    }, item, undefined, new AbortController().signal)
+    // The download creates the temp file before playback. Wait until that read
+    // has finished so the abort lands during the hold, when the file is closed.
+    await sleep(150)
+    expect(handlers.length).toBeGreaterThanOrEqual(3)
+    expect(readdirSync(workDir).some((name) => name.startsWith('item-'))).toBe(true)
+    handlers[0].error?.(new Error('watch unavailable'))
+    const result = await playing
+    expect(result.outcome).toBe('interrupted')
+    expect(result.error).toBeNull()
+    expect(Date.now() - started).toBeLessThan(cfg.holdMs)
+    expect(readdirSync(workDir).filter((name) => name.startsWith('item-'))).toEqual([])
+    expect(logs.some((line) => line.includes('watch queue failed') && line.includes('watch unavailable'))).toBe(true)
+    expect(await queue.finish(item, result.outcome, result.error)).toBe(false)
+    expect(fake.peek('broadcast_queue/s1')).toMatchObject({ status: 'queued', result: 'interrupted' })
+    expect(fake.peek('submissions/s1')).toMatchObject({ status: 'approved' })
+    expect((await queue.claimNext())?.id).toBe('s1')
+  })
+
+  it('late watch callbacks after a failure do not complete the item or cancel the next one', async () => {
+    await seed('s1')
+    const queue = new BroadcastQueue(db, cfg, silent)
+    const item = (await queue.claimNext())!
+    const { db: watched, handlers } = watchable(fake)
+    const playing = playItem({
+      ...deps(),
+      db: watched,
+      createSource: async () => new StillSource(EMPTY_FRAME, 200),
+    }, item, undefined, new AbortController().signal)
+    await sleep(20)
+    const first = handlers.slice()
+    expect(first.length).toBeGreaterThanOrEqual(3)
+    const snap = await fake.collection('broadcast_queue').doc('s1').get()
+    first[0].error?.(new Error('stream closed'))
+    first[1].next(snap)
+    first[2].error?.(new Error('late settings'))
+    const failed = await playing
+    expect(failed.outcome).toBe('interrupted')
+    first[0].error?.(new Error('after close'))
+    first[1].next(snap)
+    const again = playItem({
+      ...deps(),
+      db: watched,
+      createSource: async () => new StillSource(EMPTY_FRAME, 1),
+    }, item, undefined, new AbortController().signal)
+    await sleep(10)
+    for (const handler of first) handler.error?.(new Error('stale listener'))
+    expect((await again).outcome).toBe('completed')
+    expect(await queue.finish(item, failed.outcome, failed.error)).toBe(false)
+    expect(fake.peek('broadcast_queue/s1')).toMatchObject({ status: 'queued', result: 'interrupted' })
+    expect(fake.peek('submissions/s1')).not.toMatchObject({ status: 'broadcast_dry_run' })
   })
 
   it('a late finish from a stale worker cannot overwrite a recovered item', async () => {

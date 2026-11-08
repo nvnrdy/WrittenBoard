@@ -9,6 +9,7 @@ import { FakeFirestore } from './helpers/fake-firestore'
 import { loadConfig, parseObsWebsocketUrl, redactSecrets, type WorkerConfig } from '../workers/broadcast/config'
 import { planFinish, planRecovery, type FinishInput } from '../workers/broadcast/transitions'
 import { gateObsCompletion, playItemObs, type ObsPlayerDeps } from '../workers/broadcast/player'
+import { BroadcastQueue } from '../workers/broadcast/queue'
 import { ObsPresenter } from '../workers/broadcast/obs/presenter'
 import type { ObsClient, ObsCall } from '../workers/broadcast/obs/client'
 import { ObsMediaInputAction, ObsMediaState, DEFAULT_OBS_SCENES, DEFAULT_OBS_SOURCES } from '../workers/broadcast/obs/constants'
@@ -183,6 +184,31 @@ class MockObsClient extends EventEmitter implements ObsClient {
     for (const t of this.endedTimers) clearTimeout(t)
     this.endedTimers = []
   }
+}
+
+type WatchHandler = {
+  next: (snap: { exists: boolean; data: () => Record<string, unknown> | undefined }) => void
+  error?: (err: Error) => void
+}
+
+function watchable(store: FakeFirestore) {
+  const handlers: WatchHandler[] = []
+  const watched = {
+    collection(name: string) {
+      return {
+        doc(id: string) {
+          const ref = store.collection(name).doc(id)
+          return {
+            onSnapshot(next: WatchHandler['next'], error?: WatchHandler['error']) {
+              handlers.push({ next, error })
+              return ref.onSnapshot(next, error)
+            },
+          }
+        },
+      }
+    },
+  }
+  return { db: watched as unknown as Firestore, handlers }
 }
 
 function claimed(partial: Partial<ClaimedItem> = {}): ClaimedItem {
@@ -495,7 +521,7 @@ describe('playItemObs watches + gate', () => {
     if (workDir) rmSync(workDir, { recursive: true, force: true })
   })
 
-  async function deps(): Promise<{ deps: ObsPlayerDeps; presenter: ObsPresenter; item: ClaimedItem }> {
+  async function deps(watchDb: Firestore = db): Promise<{ deps: ObsPlayerDeps; presenter: ObsPresenter; item: ClaimedItem }> {
     await fake.collection('submissions').doc('s1').set({
       id: 's1', userId: 'u1', displayName: 'X', type: 'text', contentText: 'hi', status: 'approved',
     })
@@ -513,7 +539,7 @@ describe('playItemObs watches + gate', () => {
       item,
       deps: {
         cfg,
-        db,
+        db: watchDb,
         bucket: () => ({ file: () => ({ createReadStream: () => Readable.from([Buffer.from('x')]) }) }),
         presenter,
         log: silent,
@@ -620,6 +646,65 @@ describe('playItemObs watches + gate', () => {
     expect(plan.queueUpdate).toBeNull()
     expect(plan.submissionUpdate).toBeNull()
     expect(plan.aired).toBe(false)
+  })
+
+  it('a watch error during playback restores Holding and requeues instead of completing', async () => {
+    const { db: watched, handlers } = watchable(fake)
+    const ctx = await deps(watched)
+    await fake.collection('broadcast_queue').doc('s1').set({ attempts: 1 }, { merge: true })
+    const started = Date.now()
+    const playing = playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    await sleep(15)
+    expect(handlers.length).toBeGreaterThanOrEqual(3)
+    handlers[0].error?.(new Error('watch unavailable'))
+    const result = await playing
+    expect(result.outcome).toBe('interrupted')
+    expect(result.outcome).not.toBe('completed')
+    expect(result.holdingRestored).toBe(true)
+    expect(Date.now() - started).toBeLessThan(cfg.holdMs)
+    expect(existsSync(path.join(workDir, 'mock-claim-1.bin'))).toBe(false)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
+    const queue = new BroadcastQueue(db, cfg, silent)
+    expect(await queue.finish(ctx.item, result.outcome, result.error)).toBe(false)
+    expect(fake.peek('broadcast_queue/s1')).toMatchObject({ status: 'queued', result: 'interrupted', claimId: null })
+    expect(fake.peek('submissions/s1')).toMatchObject({ status: 'approved' })
+    const plan = planFinish({
+      outcome: 'completed',
+      mode: 'obs',
+      claimId: ctx.item.claimId,
+      maxAttempts: 3,
+      now: Date.now(),
+      queue: { exists: true, status: 'queued', claimId: null, attempts: 0 },
+      submission: { exists: true, status: 'approved' },
+    })
+    expect(plan.owned).toBe(false)
+    expect(plan.queueUpdate).toBeNull()
+  })
+
+  it('late watch callbacks do not cancel a later presentation', async () => {
+    const { db: watched, handlers } = watchable(fake)
+    const ctx = await deps(watched)
+    const playing = playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    await sleep(15)
+    const first = handlers.slice()
+    const snap = await fake.collection('submissions').doc('s1').get()
+    first[0].error?.(new Error('stream closed'))
+    first[1].next(snap)
+    first[2].error?.(new Error('late settings'))
+    const failed = await playing
+    expect(failed.outcome).toBe('interrupted')
+    expect(failed.holdingRestored).toBe(true)
+    for (const handler of first) {
+      handler.error?.(new Error('after close'))
+      handler.next(snap)
+    }
+    const again = playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    await sleep(10)
+    for (const handler of first) handler.error?.(new Error('stale listener'))
+    const second = await again
+    expect(second.outcome).toBe('completed')
+    expect(second.holdingRestored).toBe(true)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
   })
 })
 

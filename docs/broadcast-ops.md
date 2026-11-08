@@ -146,7 +146,7 @@ The worker never starts or stops the OBS stream or a recording. It also refuses 
 
 ### How an item airs
 
-1. The worker claims the next approved item. As in the other modes, it watches the queue entry, the submission and `system/settings` while the item is on air.
+1. The worker claims the next approved item. As in the other modes, it watches the queue entry, the submission and `system/settings` while the item is on air. If one of those listeners errors, the worker aborts the item as `interrupted` and does not record a successful play. OBS mode still restores Holding, and staged files are deleted only after that restore. A callback that arrives after the watch is removed is ignored. The queue row is requeued when this worker still owns the claim, so a row that revocation already took out of `playing` is left untouched.
 2. It prepares a local file. Text is rendered to a PNG card. Images are downloaded from Storage, then scaled and letterboxed to a PNG. Videos are downloaded, then transcoded to H.264 MP4, capped at 15 s, with audio removed.
 3. It hides the text, image and video sources, loads the file into the matching source and shows it. For video, it restarts playback and waits up to 10 s for OBS to report `OBS_MEDIA_STATE_PLAYING`.
 4. It switches the program scene to Content and confirms that OBS reports Content as the program scene.

@@ -35,6 +35,10 @@ export class FakeDocRef {
     this.db.write(this, data, true)
   }
   async delete() { this.db.remove(this) }
+  async create(data: Data) {
+    if (this.db.read(this)) throw new Error(`ALREADY_EXISTS: ${this.path}`)
+    this.db.write(this, data, false)
+  }
   onSnapshot(cb: Listener, _onError?: (err: Error) => void) {
     return this.db.listen(this, cb)
   }

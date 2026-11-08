@@ -153,29 +153,51 @@ export function gateObsCompletion(
   }
 }
 
-/** Subscribes to the queue entry, submission and settings; aborts with the matching outcome. */
+/**
+ * Subscribes to the queue entry, submission and settings; aborts with the matching outcome.
+ * A listener error fails closed: playback is interrupted so it cannot complete once
+ * revocation and skip are no longer visible. Callbacks after unsubscribe are ignored,
+ * including a late snapshot or error from a listener that already failed.
+ */
 export function watchItem(db: Firestore, item: ClaimedItem, baselineSkipToken: unknown, abort: (o: PlayOutcome) => void, log: (m: string) => void) {
-  const onError = (what: string) => (err: Error) => log(`watch ${what} failed for ${item.id}: ${err.message}`)
+  let closed = false
+  const onError = (what: string) => (err: unknown) => {
+    if (closed) return
+    const message = err instanceof Error ? err.message : String(err)
+    log(`watch ${what} failed for ${item.id}: ${message}`)
+    abort('interrupted')
+  }
   const unsubs = [
     db.collection('broadcast_queue').doc(item.id).onSnapshot((snap) => {
+      if (closed) return
       const d = snap.data()
       if (!snap.exists || d?.status !== 'playing' || d?.claimId !== item.claimId) abort('cancelled')
     }, onError('queue')),
     db.collection('submissions').doc(item.submissionId).onSnapshot((snap) => {
+      if (closed) return
       if (!snap.exists || snap.data()?.status !== 'approved') abort('cancelled')
     }, onError('submission')),
     db.collection('system').doc('settings').onSnapshot((snap) => {
+      if (closed) return
       const d = snap.data() || {}
       if (d.skipToken && d.skipToken !== baselineSkipToken) abort('skipped')
       else if (d.ugcPaused === true) abort('interrupted')
     }, onError('settings')),
   ]
-  return () => { for (const unsub of unsubs) unsub() }
+  return () => {
+    closed = true
+    for (const unsub of unsubs) unsub()
+  }
 }
 
 async function download(deps: PlayerDeps, storagePath: string, signal: AbortSignal) {
   const dest = path.join(deps.cfg.workDir, `item-${randomUUID()}.bin`)
-  await pipeline(deps.bucket().file(storagePath).createReadStream(), createWriteStream(dest), { signal })
+  try {
+    await pipeline(deps.bucket().file(storagePath).createReadStream(), createWriteStream(dest), { signal })
+  } catch (err) {
+    await fs.rm(dest, { force: true }).catch(() => undefined)
+    throw err
+  }
   return dest
 }
 
@@ -245,7 +267,9 @@ export async function playItem(
     if (ac.signal.aborted) return aborted()
     await deps.onAir(item).catch((err) => deps.log(`could not publish now-showing: ${(err as Error).message}`))
     const result = await deps.compositor.play(source, ac.signal)
-    // Revoke, skip, pause, shutdown and lease loss win over a delivery failure.
+    // Let a watch error queued alongside the last frame abort before success.
+    await Promise.resolve()
+    // Revoke, skip, pause, shutdown, lease loss and a dead watch win over delivery.
     if (ac.signal.aborted || result === 'aborted') return aborted()
     const blockedDelivery = gateLocalDelivery(deps.cfg.mode, result, deps.compositor.deliveryReport())
     if (blockedDelivery) return blockedDelivery
@@ -302,6 +326,15 @@ export async function playItemObs(
     if (ac.signal.aborted) return aborted()
 
     const result = await deps.presenter.present(item, deps.bucket(), ac.signal)
+    // A watch error can land in the same turn the presenter resolved.
+    await Promise.resolve()
+    if (ac.signal.aborted && result.outcome === 'completed') {
+      return {
+        outcome: ac.signal.reason as PlayOutcome,
+        error: null,
+        holdingRestored: result.holdingRestored,
+      }
+    }
     if (result.outcome !== 'completed') {
       return { outcome: result.outcome, error: result.error, holdingRestored: result.holdingRestored }
     }
@@ -323,7 +356,14 @@ export async function playItemObs(
     if (blockedAfter) return { ...blockedAfter, holdingRestored: result.holdingRestored }
 
     // Healthy presenter + present() completed + Holding restored → played_obs eligible.
-    // Still not verified YouTube broadcast.
+    // Still not verified YouTube broadcast. A watch that died in the meantime is not.
+    if (ac.signal.aborted) {
+      return {
+        outcome: ac.signal.reason as PlayOutcome,
+        error: null,
+        holdingRestored: result.holdingRestored,
+      }
+    }
     return { outcome: 'completed', error: null, holdingRestored: true }
   } catch (err) {
     if (ac.signal.aborted) return aborted()
