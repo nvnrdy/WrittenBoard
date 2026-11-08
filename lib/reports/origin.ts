@@ -1,4 +1,4 @@
-import { assertSameOrigin } from '@/lib/firebase/server-auth'
+import { assertCookieAuthenticatedOrigin } from '@/lib/firebase/server-auth'
 
 /**
  * Report mutations accept a bearer ID token or the HttpOnly session cookie.
@@ -8,7 +8,5 @@ import { assertSameOrigin } from '@/lib/firebase/server-auth'
  * that URL is an internal host.
  */
 export function assertReportOrigin(req: Request) {
-  const header = req.headers.get('authorization') || ''
-  if (/^Bearer\s+\S/i.test(header)) return
-  assertSameOrigin(req)
+  assertCookieAuthenticatedOrigin(req)
 }

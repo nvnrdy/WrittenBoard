@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { firebaseClient } from '@/lib/firebase/client'
+import { clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
@@ -69,7 +70,7 @@ export default function AdminClient({
     if (!token) throw new Error('Sign in again to continue')
     const r = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: await clientApiHeaders(token),
       body: JSON.stringify(body),
     })
     const j = await r.json()

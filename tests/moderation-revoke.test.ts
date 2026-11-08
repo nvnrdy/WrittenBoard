@@ -33,6 +33,8 @@ vi.mock('@/lib/firebase/server-auth', () => ({
     return h.actor
   },
   isModerator: (u: Record<string, unknown>) => u.admin === true || u.moderator === true,
+  assertCookieAuthenticatedOrigin() {},
+  assertSameOrigin() {},
 }))
 
 const { POST } = await import('../app/api/moderation/review/route')

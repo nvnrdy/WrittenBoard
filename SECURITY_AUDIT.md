@@ -4,7 +4,8 @@
 
 ## Fixed in this revision
 - Removed Supabase packages, clients, SQL migrations, and worker dependency.
-- Storage rules deny all client access; uploads use Admin-signed URLs after nickname and rate-limit checks.
+- Storage rules deny all client access. Admin-signed upload URLs bypass those rules, so they now pin Content-Type and an exact content-length range. Finalization checks path ownership, size, and file signature. Preview and delete only use `submissions/{id}/original`.
+- Cookie-authenticated mutations use the allowlisted Origin check. App Check has an explicit `off` / `monitor` / `enforce` server policy (default `off`).
 - Firestore rules deny client writes to submissions, nicknames, rate limits, reports, audit logs, system, and broadcast_queue.
 - Session cookie creation requires a matching Origin; logout revokes refresh tokens.
 - Nickname changes read the previous claim inside a transaction; admin bootstrap no longer clears displayName.
@@ -21,7 +22,8 @@
 - Deploy rules/indexes to a separate staging Firebase project and run end-to-end tests there.
 - Install ffmpeg and verify RTMP mode against an unlisted stream (see `docs/broadcast-ops.md`).
 - Schedule and verify media cleanup on live data (`docs/cleanup-and-trust.md`).
-- Enable App Check + set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY` when ready.
+- Enable App Check, set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY`, then set `APP_CHECK_MODE=enforce`.
+- Apply `storage.cors.json` to the staging bucket before browser signed uploads (rules deploy does not set CORS).
 - Confirm Storage bucket env matches `*.firebasestorage.app` from SDK config.
 - Legal pages remain drafts until counsel review.
 - Configure App Check, budget alerts, backups, and incident response.

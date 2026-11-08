@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { firebaseClient } from '@/lib/firebase/client'
+import { clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import '@/components/app-shell/app-shell.css'
@@ -49,7 +50,7 @@ export default function SubmitClient({ isStaff }: { isStaff?: boolean }) {
     const user = firebaseClient().auth.currentUser
     if (!user) throw new Error('Please sign in again')
     const token = await user.getIdToken()
-    return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    return clientApiHeaders(token)
   }
 
   async function submit() {

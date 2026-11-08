@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server'
 import { FieldValue } from 'firebase-admin/firestore'
 import { db } from '@/lib/firebase/admin'
 import { requireUser, isModerator } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
 
 export const runtime = 'nodejs'
 
 export async function POST(req: Request) {
   try {
+    await guardUserRequest(req)
     const actor = await requireUser(req)
     if (!isModerator(actor)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const body = await req.json()

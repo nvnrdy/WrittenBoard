@@ -1,0 +1,20 @@
+[
+  {
+    "origin": [
+      "https://writtenboard.com",
+      "https://www.writtenboard.com",
+      "https://writtenboard--writtenboard.asia-southeast1.hosted.app",
+      "http://localhost:3000",
+      "http://127.0.0.1:3000"
+    ],
+    "method": ["GET", "HEAD", "PUT", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "x-goog-content-length-range",
+      "x-goog-hash",
+      "x-goog-generation"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server'
 import { FieldValue } from 'firebase-admin/firestore'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser, isModerator } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
+import { isCanonicalSubmissionMediaPath } from '@/lib/media/upload-policy'
 import { isRevocableStatus, planRevokeQueueUpdate } from '@/lib/moderation/revoke'
 
 export const runtime = 'nodejs'
 
 export async function POST(req: Request) {
   try {
+    await guardUserRequest(req)
     const actor = await requireUser(req)
     if (!isModerator(actor)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const body = await req.json()
@@ -158,7 +161,7 @@ export async function POST(req: Request) {
       try {
         const snap = await ref.get()
         const path = snap.data()?.storagePath
-        if (path) {
+        if (isCanonicalSubmissionMediaPath(path, id)) {
           await getBucket().file(path).delete({ ignoreNotFound: true })
           await ref.update({ storagePath: null, mediaPurgedAt: FieldValue.serverTimestamp() })
         }

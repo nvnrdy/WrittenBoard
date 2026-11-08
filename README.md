@@ -19,12 +19,14 @@ Firebase-native Next.js app for moderated community submissions and livestream q
 8. Create a user, then `FIREBASE_BOOTSTRAP_ADMIN_UID=<uid> npm run admin:bootstrap`
 
 ## Security model
-- Clients cannot write Firestore business data or read/write Storage objects through security rules.
-- Media uploads use short-lived Admin-signed write URLs issued only after nickname + rate-limit checks.
-- Moderator previews use short-lived signed read URLs.
-- API routes verify Firebase ID tokens or the HttpOnly `__session` cookie; staff actions require custom claims.
+- Clients cannot write Firestore business data. Reads are limited to the owner (profile and that user's submissions) or a moderator/admin custom claim (review collections). `system`, `nicknames`, and `rate_limits` are server-only.
+- Storage rules deny every client read and write. Admin-signed URLs bypass those rules, so the signer pins `Content-Type` and an exact `x-goog-content-length-range`. Finalization checks the owner path, byte length, and file signature before copying the object to `submissions/{id}/original`.
+- Moderator previews sign only that canonical object, and the URL forces an image or video response type.
+- Apply `storage.cors.json` to a staging bucket before browser uploads. `firebase deploy` of Storage rules does not set CORS. See [docs/cleanup-and-trust.md](docs/cleanup-and-trust.md).
+- API routes verify Firebase ID tokens or the HttpOnly `__session` cookie. Cookie-authenticated calls must send an allowlisted `Origin`. Staff actions require custom claims.
+- App Check is optional until `APP_CHECK_MODE=enforce`. The default is `off`. Public launch should turn enforcement on after the reCAPTCHA site key is set.
 - Sign-out clears the cookie and revokes refresh tokens.
-- Daily submission caps and report caps use Firestore transactions.
+- Daily submission caps (3), upload-prepare caps (10), and report caps use Firestore transactions.
 
 ## Revoking content (takedown)
 
@@ -96,7 +98,9 @@ npm run test:e2e
 - [ ] App Hosting has `NEXT_PUBLIC_FIREBASE_*` at **BUILD** time (`apphosting.yaml`)
 - [ ] Firestore `(default)` exists; rules/indexes/storage deployed
 - [ ] Storage bucket env matches `*.firebasestorage.app` from SDK config
+- [ ] `storage.cors.json` applied to the staging bucket (`Content-Type` and `x-goog-content-length-range`)
 - [ ] Signed upload + moderator preview verified with real Storage
+- [ ] `APP_CHECK_MODE=enforce` after the App Check site key is live
 - [ ] Revoke from `/admin` verified in staging for a queued, a playing and an already-aired item (off air, never re-queued, media purged)
 - [ ] Report form at `/report` and moderator resolve/dismiss verified on staging
 - [ ] Dry-run worker drains an approved text item

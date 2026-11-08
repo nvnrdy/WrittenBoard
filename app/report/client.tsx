@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { firebaseClient } from '@/lib/firebase/client'
+import { clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { AppHeader } from '@/components/app-shell/AppHeader'
 import { isSubmissionId, sanitizeSubmissionTarget } from '@/lib/reports/ids'
@@ -54,7 +55,7 @@ export default function ReportClient({
       if (!token) throw new Error('Sign in again to continue')
       const res = await fetch('/api/reports', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: await clientApiHeaders(token),
         body: JSON.stringify({
           submission_id: target,
           reason,

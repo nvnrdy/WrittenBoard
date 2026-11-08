@@ -100,6 +100,17 @@ export function assertSameOrigin(req: Request) {
   }
 }
 
+/**
+ * Cookie-authenticated API calls must come from an allowlisted Origin.
+ * A bearer ID token is not attached to cross-site browser requests, so those
+ * calls skip the Origin check. Do not compare Origin to req.url on App Hosting.
+ */
+export function assertCookieAuthenticatedOrigin(req: Request) {
+  const header = req.headers.get('authorization') || ''
+  if (/^Bearer\s+\S/i.test(header)) return
+  assertSameOrigin(req)
+}
+
 function safeUrlHost(url: string) {
   try {
     return new URL(url).host

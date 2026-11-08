@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { adminAuth } from '@/lib/firebase/admin'
+import { assertAppCheck } from '@/lib/firebase/app-check-policy'
 import {
   SESSION_COOKIE,
   assertSameOrigin,
@@ -15,6 +16,7 @@ type AuthErr = { status?: number; reason?: AuthRejectReason; message?: string; c
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req)
+    await assertAppCheck(req)
     const body = await req.json().catch(() => null)
     const idToken = body && typeof body === 'object' ? (body as { idToken?: unknown }).idToken : undefined
     if (typeof idToken !== 'string' || !idToken || idToken.length > 10000) {

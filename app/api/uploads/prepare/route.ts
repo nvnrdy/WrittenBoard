@@ -3,33 +3,29 @@ import { FieldValue } from 'firebase-admin/firestore'
 import { randomUUID } from 'node:crypto'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
+import { isSafeActorUid } from '@/lib/reports/ids'
+import {
+  pendingObjectPath,
+  signedUploadRequest,
+  UPLOAD_URL_TTL_MS,
+  assertUploadRequest,
+} from '@/lib/media/upload-policy'
 
 export const runtime = 'nodejs'
 
 const DAY = 24 * 60 * 60 * 1000
-const ALLOWED = {
-  image: ['image/jpeg', 'image/png', 'image/webp'],
-  video: ['video/mp4', 'video/webm'],
-} as const
 
 export async function POST(req: Request) {
   try {
+    await guardUserRequest(req)
     const user = await requireUser(req)
-    const body = await req.json()
-    const type = body?.type as 'image' | 'video' | undefined
-    const contentType = typeof body?.contentType === 'string' ? body.contentType : ''
-    const size = Number(body?.size || 0)
-    if (type !== 'image' && type !== 'video') {
+    if (!isSafeActorUid(user.uid)) {
       return NextResponse.json({ error: 'Invalid upload type' }, { status: 400 })
     }
-    const allowed: readonly string[] = ALLOWED[type]
-    if (!allowed.includes(contentType)) {
-      return NextResponse.json({ error: 'Unsupported content type' }, { status: 400 })
-    }
-    const max = type === 'image' ? 5 * 1024 * 1024 : 25 * 1024 * 1024
-    if (!Number.isFinite(size) || size <= 0 || size > max) {
-      return NextResponse.json({ error: 'Invalid file size' }, { status: 400 })
-    }
+    const body = await req.json()
+    const upload = assertUploadRequest(body?.type, body?.contentType, body?.size)
+    const max = upload.maxBytes
 
     const profile = await db.collection('profiles').doc(user.uid).get()
     if (!profile.data()?.displayName) {
@@ -59,21 +55,16 @@ export async function POST(req: Request) {
       }, { merge: true })
     })
 
-    const ext = contentType === 'image/jpeg' ? 'jpg' : String(contentType).split('/')[1]
-    const objectPath = `pending-uploads/${user.uid}/${randomUUID()}.${ext}`
-    const expires = Date.now() + 15 * 60 * 1000
-    const [uploadUrl] = await getBucket().file(objectPath).getSignedUrl({
-      version: 'v4',
-      action: 'write',
-      expires,
-      contentType,
-    })
+    const objectPath = pendingObjectPath(user.uid, randomUUID(), upload.extension)
+    const expires = Date.now() + UPLOAD_URL_TTL_MS
+    const signed = signedUploadRequest(upload.contentType, upload.size, expires)
+    const [uploadUrl] = await getBucket().file(objectPath).getSignedUrl(signed.options)
 
     return NextResponse.json({
       ok: true,
       storagePath: objectPath,
       uploadUrl,
-      headers: { 'Content-Type': contentType },
+      headers: signed.headers,
       maxBytes: max,
       expiresAt: new Date(expires).toISOString(),
     })

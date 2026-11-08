@@ -1,14 +1,25 @@
 import { NextResponse } from 'next/server'
+import { timingSafeEqual } from 'node:crypto'
 import { FieldValue, Timestamp } from 'firebase-admin/firestore'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser, isModerator } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
+import { isCanonicalSubmissionMediaPath, isPendingUploadObjectName } from '@/lib/media/upload-policy'
 
 export const runtime = 'nodejs'
 
-async function authorize(req: Request) {
+function cleanupSecretOk(header: string | null): boolean {
   const secret = process.env.CLEANUP_JOB_SECRET
-  const header = req.headers.get('x-cleanup-secret')
-  if (secret && header && header === secret) return { uid: 'cleanup-job' }
+  if (!secret || !header) return false
+  const left = Buffer.from(secret)
+  const right = Buffer.from(header)
+  if (left.length !== right.length) return false
+  return timingSafeEqual(left, right)
+}
+
+async function authorize(req: Request) {
+  if (cleanupSecretOk(req.headers.get('x-cleanup-secret'))) return { uid: 'cleanup-job' }
+  await guardUserRequest(req)
   const actor = await requireUser(req)
   if (!isModerator(actor)) throw Object.assign(new Error('Forbidden'), { status: 403 })
   return { uid: actor.uid }
@@ -29,7 +40,7 @@ export async function POST(req: Request) {
     let deletedObjects = 0
     for (const doc of rejected.docs) {
       const path = doc.data().storagePath
-      if (path) {
+      if (isCanonicalSubmissionMediaPath(path, doc.id)) {
         await bucket.file(path).delete({ ignoreNotFound: true })
         deletedObjects++
         await doc.ref.update({ storagePath: null, mediaPurgedAt: FieldValue.serverTimestamp() })
@@ -41,7 +52,7 @@ export async function POST(req: Request) {
     for (const file of pendingFiles) {
       const [meta] = await file.getMetadata()
       const created = new Date(meta.timeCreated || 0).getTime()
-      if (created && created < dayAgo) {
+      if (created && created < dayAgo && isPendingUploadObjectName(file.name)) {
         await file.delete({ ignoreNotFound: true })
         deletedObjects++
       }

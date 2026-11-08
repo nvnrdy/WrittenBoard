@@ -6,6 +6,7 @@ import { reportSchema } from '@/lib/validation'
 import { isSubmissionId, rateLimitDocId, reportDocId } from '@/lib/reports/ids'
 import { readJson, routeError } from '@/lib/reports/http'
 import { loadOpenReports } from '@/lib/reports/open-reports'
+import { assertAppCheck } from '@/lib/firebase/app-check-policy'
 import { assertReportOrigin } from '@/lib/reports/origin'
 import { REPORT_RECEIVED_MESSAGE, REPORTS_PER_DAY, REPORT_WINDOW_MS } from '@/lib/reports/policy'
 
@@ -14,6 +15,7 @@ export const runtime = 'nodejs'
 export async function POST(req: Request) {
   try {
     assertReportOrigin(req)
+    await assertAppCheck(req)
     const user = await requireUser(req)
     const parsed = reportSchema.safeParse(await readJson(req))
     if (!parsed.success) return NextResponse.json({ error: 'Invalid report details' }, { status: 400 })
@@ -75,6 +77,7 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   try {
     assertReportOrigin(req)
+    await assertAppCheck(req)
     const user = await requireUser(req)
     if (!isModerator(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const items = await loadOpenReports(db, 100)
