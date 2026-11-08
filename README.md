@@ -97,7 +97,7 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 
 ## Release readiness
 
-[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, and the task 014 review verdict. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign that review. CI remains Node 22; a local run on another Node version does not replace it.
+[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, the task 014 review verdict, and the round 2 consolidated validation. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign that review. Claude has not reviewed the round 2 changes. CI remains Node 22; a local run on another Node version does not replace it.
 
 `scripts/poll-rollout.ps1` contacts production App Hosting and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`. `scripts/schedule-cleanup.example.sh` sends `dryRun=1` and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`. Leave that variable empty here.
 
@@ -114,7 +114,7 @@ Signed-out `/report` and `/admin` redirect to `/auth` in that smoke run. The ful
 powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
 ```
 
-That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. It rebuilds with a public synthetic web config and connects the browser to the Auth emulator at `127.0.0.1:9099`. Allowlisted loopback HTTP sessions work only while that demo gate is on. Upload bytes in that run go to the emulator-loopback receiver, which is not a GCS V4 signed URL and does not verify bucket CORS. The round 2 run exited 0 with 160/160 lifecycle checks, including a browser sign-in, image upload, report, and moderator resolve. RTMP and OBS failures use in-memory fakes. The temporary `next start` process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
+That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. By default it rebuilds with a public synthetic web config. `WRITTENBOARD_REUSE_NEXT_BUILD=1` keeps a build that was just produced with that same public config. The browser connects to the Auth emulator at `127.0.0.1:9099`. Allowlisted loopback HTTP sessions work only while that demo gate is on. Upload bytes in that run go to the emulator-loopback receiver, which is not a GCS V4 signed URL and does not verify bucket CORS. The consolidated round 2 lifecycle reused one such build and exited 0 with 160/160 checks, including a browser sign-in, image upload, report, and moderator resolve (Playwright 3 passed, 8.5s). Signed-out smoke against that same build was 4 passed (12.3s). RTMP and OBS failures use in-memory fakes. ffmpeg was not started. The temporary `next start` process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
 
 ## Staging checklist
 - [ ] `package-lock.json` committed after `npm install`

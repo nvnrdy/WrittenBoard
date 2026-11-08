@@ -76,6 +76,11 @@ describe('e2e lifecycle emulator guard', () => {
     expect(ps1).toContain("NEXT_PUBLIC_WRITTENBOARD_AUTH_EMULATOR = 'demo-loopback'")
     expect(ps1).toContain('npm.cmd run build')
     expect(ps1).toContain('Remove-Item -LiteralPath $nextDir')
+    expect(ps1).toContain("WRITTENBOARD_REUSE_NEXT_BUILD -eq '1'")
+    expect(ps1).toContain('scripts/assert-synthetic-demo-build.ts')
+    expect(ps1.indexOf("WRITTENBOARD_REUSE_NEXT_BUILD -eq '1'")).toBeLessThan(
+      ps1.indexOf('Remove-Item -LiteralPath $nextDir'),
+    )
     expect(ps1).not.toMatch(/FIREBASE_PRIVATE_KEY\s*=/)
     expect(harness).toContain('delete env.FIREBASE_CONFIG')
     expect(harness).toContain('DEMO_FIRESTORE_EMULATOR_HOST')

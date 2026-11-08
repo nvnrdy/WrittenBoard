@@ -104,3 +104,13 @@ Loopback origins are for local development. Remove them on a public bucket if th
 2. Set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY` in `.env.local` and App Hosting `apphosting.yaml` (BUILD + RUNTIME).
 3. Client pages call `initAppCheck()` and send `X-Firebase-AppCheck` when a token exists. Without the site key the helper is a no-op.
 4. Set `APP_CHECK_MODE=enforce` (RUNTIME) only after a real submit, report, and sign-in succeed with the site key. Until then leave it `off`.
+
+## Owner gates still open
+
+[docs/release-readiness.md](release-readiness.md) keeps the recommendation at **NO-GO** until an owner closes these outside a task workspace. The local lifecycle run does not do them.
+
+- Staging: deploy rules, indexes, and Storage rules with an explicit `--project`, then `gsutil cors set storage.cors.json gs://<staging-bucket>`. Real V4 signing needs that project's service-account private key. The demo emulator-loopback receiver is not that proof.
+- App Check: leave `APP_CHECK_MODE=off` until a real submit, report, and sign-in succeed with the site key, then set `enforce`.
+- Cleanup: keep `config/cleanup-scheduler.example.json` paused, on `<staging-project>`, with `dryRun=1`. Do not apply it from a task workspace.
+- Backups, monitoring, and budget alerts are owner operations. This repository does not create them.
+- Legal pages stay drafts until counsel review.
