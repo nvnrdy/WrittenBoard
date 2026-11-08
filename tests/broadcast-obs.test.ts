@@ -1,19 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { Timestamp, type Firestore } from 'firebase-admin/firestore'
 import { FakeFirestore } from './helpers/fake-firestore'
 import { loadConfig, parseObsWebsocketUrl, redactSecrets, type WorkerConfig } from '../workers/broadcast/config'
-import { planFinish, type FinishInput } from '../workers/broadcast/transitions'
+import { planFinish, planRecovery, type FinishInput } from '../workers/broadcast/transitions'
 import { gateObsCompletion, playItemObs, type ObsPlayerDeps } from '../workers/broadcast/player'
 import { ObsPresenter } from '../workers/broadcast/obs/presenter'
 import type { ObsClient, ObsCall } from '../workers/broadcast/obs/client'
 import { ObsMediaInputAction, ObsMediaState, DEFAULT_OBS_SCENES, DEFAULT_OBS_SOURCES } from '../workers/broadcast/obs/constants'
 import type { ClaimedItem } from '../workers/broadcast/queue'
 import * as obsMedia from '../workers/broadcast/obs/media'
+import { videoPresentationMaxMs } from '../workers/broadcast/obs/media'
 
 const silent = () => undefined
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -27,8 +28,21 @@ class MockObsClient extends EventEmitter implements ObsClient {
   mediaState: string = ObsMediaState.STOPPED
   failConnect = false
   failCalls = new Set<string>()
-  inputSettings: Record<string, Record<string, unknown>> = {}
-  enabled: Record<string, boolean> = {}
+  inputSettings: Record<string, Record<string, unknown>> = {
+    [DEFAULT_OBS_SOURCES.text]: { file: '', unload: true },
+    [DEFAULT_OBS_SOURCES.image]: { file: '', unload: true },
+    [DEFAULT_OBS_SOURCES.video]: { local_file: '', is_local_file: true, looping: false },
+  }
+  enabled: Record<string, boolean> = {
+    '1': true, // Holding BG
+    '10': true, // Content BG
+    '11': false,
+    '12': false,
+    '13': false,
+  }
+  videoMuted = true
+  streamActive = false
+  recordActive = false
   private endedTimers: NodeJS.Timeout[] = []
 
   async connect(_url: string, _password: string) {
@@ -87,13 +101,49 @@ class MockObsClient extends EventEmitter implements ObsClient {
         this.enabled[String(d.sceneItemId)] = d.sceneItemEnabled
         return undefined as never
       }
+      case 'GetSceneItemEnabled': {
+        const d = requestData as { sceneItemId: number }
+        return { sceneItemEnabled: this.enabled[String(d.sceneItemId)] ?? false } as never
+      }
       case 'SetInputSettings': {
         const d = requestData as { inputName?: string; inputSettings: Record<string, unknown> }
-        if (d.inputName) this.inputSettings[d.inputName] = { ...d.inputSettings }
+        if (d.inputName) this.inputSettings[d.inputName] = { ...this.inputSettings[d.inputName], ...d.inputSettings }
         return undefined as never
       }
-      case 'SetInputMute':
+      case 'GetInputSettings': {
+        const d = requestData as { inputName?: string }
+        const name = d.inputName || ''
+        return {
+          inputSettings: this.inputSettings[name] || {},
+          inputKind: name === DEFAULT_OBS_SOURCES.video ? 'ffmpeg_source' : 'image_source',
+        } as never
+      }
+      case 'SetInputMute': {
+        const d = requestData as { inputName?: string; inputMuted: boolean }
+        if (d.inputName === DEFAULT_OBS_SOURCES.video) this.videoMuted = d.inputMuted
         return undefined as never
+      }
+      case 'GetInputMute':
+        return { inputMuted: this.videoMuted } as never
+      case 'GetStreamStatus':
+        return {
+          outputActive: this.streamActive,
+          outputReconnecting: false,
+          outputTimecode: '00:00:00',
+          outputDuration: 0,
+          outputCongestion: 0,
+          outputBytes: 0,
+          outputSkippedFrames: 0,
+          outputTotalFrames: 0,
+        } as never
+      case 'GetRecordStatus':
+        return {
+          outputActive: this.recordActive,
+          outputPaused: false,
+          outputTimecode: '00:00:00',
+          outputDuration: 0,
+          outputBytes: 0,
+        } as never
       case 'TriggerMediaInputAction': {
         const d = requestData as { inputName?: string; mediaAction: string }
         if (d.mediaAction === ObsMediaInputAction.RESTART) {
@@ -259,8 +309,37 @@ describe('ObsPresenter with mock client', () => {
     expect(presenter.ok()).toBe(true)
     expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
     expect(client.calls.some((c) => c.type === 'SetInputMute')).toBe(true)
+    expect(client.calls.some((c) => c.type === 'GetStreamStatus')).toBe(true)
+    expect(client.calls.some((c) => c.type === 'GetRecordStatus')).toBe(true)
     // Content media paths cleared at startup.
     expect(client.inputSettings[DEFAULT_OBS_SOURCES.video]?.local_file).toBe('')
+    expect(client.inputSettings[DEFAULT_OBS_SOURCES.text]?.file).toBe('')
+  })
+
+  it('fails closed at startup when OBS streaming is ON', async () => {
+    await client.connect('ws://127.0.0.1:4455', 'x')
+    client.streamActive = true
+    const presenter = new ObsPresenter(client, cfg, silent)
+    await expect(presenter.startup()).rejects.toThrow(/streaming is ON/i)
+  })
+
+  it('refuses completed / played_obs when Holding cannot be restored', async () => {
+    const presenter = await readyPresenter()
+    const original = client.call
+    client.call = async (requestType, requestData) => {
+      if (requestType === 'SetCurrentProgramScene') {
+        const name = (requestData as { sceneName?: string })?.sceneName
+        // Allow Content switch during present, but block Holding restore after.
+        if (name === DEFAULT_OBS_SCENES.holding && client.programScene === DEFAULT_OBS_SCENES.content) {
+          throw new Error('cannot switch to Holding')
+        }
+      }
+      return original(requestType, requestData)
+    }
+    const result = await presenter.present(claimed(), { file: () => ({ createReadStream: () => Readable.from([]) }) }, new AbortController().signal)
+    expect(result.outcome).toBe('failed')
+    expect(result.holdingRestored).toBe(false)
+    expect(result.error).toMatch(/Holding|cannot switch/i)
   })
 
   it('fails closed when required scenes are missing', async () => {
@@ -483,5 +562,259 @@ describe('playItemObs watches + gate', () => {
     const { outcome, error } = await playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
     expect(outcome).toBe('failed')
     expect(error).toMatch(/not available/)
+  })
+
+  it('aborts on UGC pause as interrupted', async () => {
+    const ctx = await deps()
+    const playing = playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    await sleep(15)
+    await fake.collection('system').doc('settings').update({ ugcPaused: true })
+    const { outcome } = await playing
+    expect(outcome).toBe('interrupted')
+  })
+
+  it('refuses played_obs when present reports completed without Holding', async () => {
+    const ctx = await deps()
+    vi.spyOn(ctx.presenter, 'present').mockResolvedValue({
+      outcome: 'completed',
+      error: null,
+      holdingRestored: false,
+    })
+    const { outcome, error, holdingRestored } = await playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    expect(outcome).toBe('failed')
+    expect(holdingRestored).toBe(false)
+    expect(error).toMatch(/Holding was not restored/)
+    const plan = planFinish({
+      outcome,
+      mode: 'obs',
+      claimId: ctx.item.claimId,
+      maxAttempts: 3,
+      now: Date.now(),
+      error,
+      queue: { exists: true, status: 'playing', claimId: ctx.item.claimId, attempts: 1 },
+      submission: { exists: true, status: 'approved' },
+    })
+    expect(plan.queueUpdate?.result).not.toBe('played_obs')
+    expect(plan.submissionUpdate).not.toMatchObject({ status: 'broadcast' })
+  })
+
+  it('revoke race cancels playback and fences a stale completion', async () => {
+    const ctx = await deps()
+    const playing = playItemObs(ctx.deps, ctx.item, 'tok-1', new AbortController().signal)
+    await sleep(15)
+    await fake.collection('submissions').doc('s1').update({ status: 'revoked' })
+    await fake.collection('broadcast_queue').doc('s1').update({ status: 'cancelled', claimId: 'replacement-claim' })
+    const result = await playing
+    expect(result.outcome).toBe('cancelled')
+    expect(result.holdingRestored).toBe(true)
+    const plan = planFinish({
+      outcome: 'completed',
+      mode: 'obs',
+      claimId: ctx.item.claimId,
+      maxAttempts: 3,
+      now: Date.now(),
+      queue: { exists: true, status: 'cancelled', claimId: 'replacement-claim', attempts: 1 },
+      submission: { exists: true, status: 'revoked' },
+    })
+    expect(plan.owned).toBe(false)
+    expect(plan.queueUpdate).toBeNull()
+    expect(plan.submissionUpdate).toBeNull()
+    expect(plan.aired).toBe(false)
+  })
+})
+
+describe('OBS reliability (Stage 2D)', () => {
+  let client: MockObsClient
+  let workDir: string
+  let cfg: WorkerConfig
+  let prepareSpy: { mockRestore: () => void } | undefined
+  let stagedPath = ''
+
+  beforeEach(() => {
+    client = new MockObsClient()
+    workDir = mkdtempSync(path.join(tmpdir(), 'wb-obs-rel-'))
+    cfg = loadConfig({
+      BROADCAST_MODE: 'obs',
+      OBS_WEBSOCKET_PASSWORD: 'test-pass',
+      BROADCAST_HOLD_MS: '1000',
+      BROADCAST_WORK_DIR: workDir,
+    })
+    prepareSpy = vi.spyOn(obsMedia, 'prepareObsMedia').mockImplementation(async (_cfg, item) => {
+      stagedPath = path.join(workDir, `mock-${item.claimId}.bin`)
+      writeFileSync(stagedPath, 'staged')
+      if (item.type === 'video') {
+        return { media: { kind: 'video', filePath: stagedPath, maxMs: 1500 }, cleanupPaths: [stagedPath] }
+      }
+      return { media: { kind: 'text', filePath: stagedPath, holdMs: 40 }, cleanupPaths: [stagedPath] }
+    })
+  })
+
+  afterEach(() => {
+    client?.clearTimers()
+    prepareSpy?.mockRestore()
+    if (workDir) rmSync(workDir, { recursive: true, force: true })
+  })
+
+  async function readyPresenter() {
+    await client.connect('ws://127.0.0.1:4455', 'test-pass')
+    const presenter = new ObsPresenter(client, cfg, silent)
+    await presenter.startup()
+    return presenter
+  }
+
+  it('caps presentation maxMs at 15s for a 20s source', () => {
+    expect(videoPresentationMaxMs(15, 20)).toBe(15_000)
+    expect(videoPresentationMaxMs(15, 6)).toBe(6_000)
+    expect(videoPresentationMaxMs(15, null)).toBe(15_000)
+    const mediaSrc = readFileSync(path.resolve(process.cwd(), 'workers/broadcast/obs/media.ts'), 'utf8')
+    expect(mediaSrc).toMatch(/'-t',\s*String\(cfg\.maxVideoSeconds\)/)
+  })
+
+  it('refuses startup when OBS recording is ON', async () => {
+    await client.connect('ws://127.0.0.1:4455', 'x')
+    client.recordActive = true
+    const presenter = new ObsPresenter(client, cfg, silent)
+    await expect(presenter.startup()).rejects.toThrow(/recording is ON/i)
+  })
+
+  it('fails closed on disconnect during video wait without writing success or deleting staged files', async () => {
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({ type: 'video', claimId: 'claim-disc', storagePath: 'v', mimeType: 'video/mp4', durationSeconds: 20 }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    // Wait until past STOP/clear settle + scene switch into the video hard-timer window.
+    await sleep(500)
+    expect(existsSync(stagedPath)).toBe(true)
+    client.simulateDisconnect()
+    const result = await playing
+    expect(result.outcome).toBe('failed')
+    expect(result.holdingRestored).toBe(false)
+    // Staged file retained while OBS paths could not be confirmed cleared.
+    expect(existsSync(stagedPath)).toBe(true)
+
+    const plan = planFinish({
+      outcome: result.outcome,
+      mode: 'obs',
+      claimId: 'claim-disc',
+      maxAttempts: 3,
+      now: Date.now(),
+      error: result.error,
+      queue: { exists: true, status: 'playing', claimId: 'claim-disc', attempts: 1 },
+      submission: { exists: true, status: 'approved' },
+    })
+    expect(plan.queueUpdate?.result).not.toBe('played_obs')
+    expect(plan.queueUpdate?.status).not.toBe('played')
+    expect(plan.submissionUpdate).not.toMatchObject({ status: 'broadcast' })
+  })
+
+  it('returns failed (not played_obs) when media preparation throws', async () => {
+    prepareSpy?.mockRestore()
+    prepareSpy = vi.spyOn(obsMedia, 'prepareObsMedia').mockRejectedValue(new Error('Media unreadable'))
+    const presenter = await readyPresenter()
+    const result = await presenter.present(
+      claimed({ type: 'image', storagePath: 'bad', mimeType: 'image/png' }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    expect(result.outcome).toBe('failed')
+    expect(result.error).toMatch(/unreadable/i)
+    expect(result.holdingRestored).toBe(true)
+  })
+
+  it('fails Holding restore when content path clear fails', async () => {
+    const presenter = await readyPresenter()
+    const original = client.call
+    client.call = async (requestType, requestData) => {
+      if (requestType === 'SetInputSettings') {
+        const name = (requestData as { inputName?: string })?.inputName
+        if (name === DEFAULT_OBS_SOURCES.video) throw new Error('cannot clear video path')
+      }
+      return original(requestType, requestData)
+    }
+    const holding = await presenter.attemptHolding('clear-fail')
+    expect(holding.restored).toBe(false)
+    expect(holding.reason).toMatch(/cannot clear video path/)
+  })
+
+  it('assertOutputsIdle rejects active streaming before claim', async () => {
+    const presenter = await readyPresenter()
+    client.streamActive = true
+    await expect(presenter.assertOutputsIdle('pre-claim')).rejects.toThrow(/streaming is ON/i)
+  })
+
+  it('deletes staged media only after Holding is restored', async () => {
+    const presenter = await readyPresenter()
+    const result = await presenter.present(
+      claimed(),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    expect(result.outcome).toBe('completed')
+    expect(result.holdingRestored).toBe(true)
+    expect(existsSync(stagedPath)).toBe(false)
+  })
+
+  it('shutdown restores Holding and invalidates in-flight playback', async () => {
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({ claimId: 'claim-shutdown' }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    await sleep(20)
+    const holding = await presenter.shutdown()
+    const result = await playing
+    expect(holding.restored).toBe(true)
+    expect(result.outcome).toBe('interrupted')
+    expect(result.outcome).not.toBe('completed')
+    expect(presenter.ok()).toBe(false)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
+    expect(client.inputSettings[DEFAULT_OBS_SOURCES.video]?.local_file).toBe('')
+  })
+
+  it('does not reconnect after disconnect; recovery requeues under the attempt cap', async () => {
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({ type: 'video', claimId: 'claim-reconnect', storagePath: 'v', mimeType: 'video/mp4', durationSeconds: 20 }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    await sleep(500)
+    client.simulateDisconnect()
+    const first = await playing
+    expect(first.outcome).toBe('failed')
+    expect(first.holdingRestored).toBe(false)
+    expect(existsSync(stagedPath)).toBe(true)
+    expect(presenter.ok()).toBe(false)
+
+    const second = await presenter.present(
+      claimed({ type: 'text', claimId: 'claim-reconnect-2' }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    expect(second.outcome).toBe('failed')
+    expect(second.holdingRestored).toBe(false)
+    expect(existsSync(stagedPath)).toBe(true)
+    expect(presenter.connected).toBe(false)
+
+    expect(planRecovery(1, 3)).toMatchObject({ status: 'queued', result: 'recovered_after_worker_crash', claimId: null })
+    expect(planRecovery(3, 3)).toMatchObject({ status: 'failed', result: 'failed_after_worker_crash' })
+  })
+
+  it('worker checks idle outputs before claim and releases the lease after shutdown', () => {
+    const src = readFileSync(path.resolve(process.cwd(), 'workers/broadcast-worker.ts'), 'utf8')
+    const obsLoop = src.slice(src.indexOf('async function runObsLoop'))
+    const idleAt = obsLoop.indexOf("assertOutputsIdle('pre-claim')")
+    const claimAt = obsLoop.indexOf('claimNext')
+    expect(idleAt).toBeGreaterThan(-1)
+    expect(claimAt).toBeGreaterThan(idleAt)
+    const stopAt = obsLoop.lastIndexOf("phase = 'stopping'")
+    const shutdownAt = obsLoop.indexOf('presenter.shutdown()')
+    const releaseAt = obsLoop.lastIndexOf('lease.release()')
+    expect(shutdownAt).toBeGreaterThan(stopAt)
+    expect(releaseAt).toBeGreaterThan(shutdownAt)
+    expect(obsLoop).toMatch(/await lease\.release\(\)/)
   })
 })

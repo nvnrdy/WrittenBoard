@@ -136,11 +136,13 @@ Startup order:
 4. Requeue items left `playing` by a crashed worker.
 5. Connect and authenticate to OBS WebSocket.
 6. Check that both scenes exist and that every required source is in its scene.
-7. Mute `WB Video`, clear the content sources, switch to Holding, and confirm that OBS reports Holding as the program scene.
+7. Mute `WB Video` and confirm OBS reports it muted.
+8. Refuse to continue if OBS streaming or recording is already active.
+9. Clear the content sources, switch to Holding, and confirm that OBS reports Holding as the program scene. Content text, image and video sources must be hidden and their file paths blank.
 
-If step 5, 6 or 7 fails, the worker logs `OBS startup failed (fail closed): …`, releases the lease and exits with code 1. It claims no items.
+If any of steps 5–9 fails, the worker logs `OBS startup failed (fail closed): …`, releases the lease and exits with code 1. It claims no items.
 
-Going live is the operator's job: start streaming in OBS yourself. The worker never starts or stops the OBS stream.
+The worker never starts or stops the OBS stream or a recording. It also refuses to start, and checks again before every claim, while OBS reports streaming or recording as active. Turn both off before starting the worker. If either is turned on later, the worker stops with exit code 1 before the next claim.
 
 ### How an item airs
 
@@ -151,9 +153,9 @@ Going live is the operator's job: start streaming in OBS yourself. The worker ne
 5. It holds the item on screen:
    - text and image: for `BROADCAST_HOLD_MS`
    - video: until OBS reports that the media ended (the `MediaInputPlaybackEnded` event, or a polled media state of ended or stopped), or until the item's duration capped at 15 s, whichever comes first.
-6. It stops the video, hides and blanks the content sources so stale or revoked media cannot reappear, switches back to Holding, confirms it, and deletes the temp files.
+6. It stops the video, waits briefly so OBS can release the file, hides and blanks the content sources so stale or revoked media cannot reappear, switches back to Holding, and confirms it. Temp files are deleted only after that confirmation. If Holding cannot be confirmed, the files stay on disk until the next worker start cleans `BROADCAST_WORK_DIR`, and the item is not `played_obs`.
 
-**Revoke / Reject, Skip, Pause UGC, shutdown and lease loss** abort the item immediately and run step 6. While UGC is paused, the worker re-applies Holding on every poll. Each presentation has its own generation token, so a late "media ended" event from an earlier item cannot complete a later one.
+**Revoke / Reject, Skip, Pause UGC, shutdown and lease loss** abort the item immediately and run step 6. While UGC is paused, the worker re-applies Holding on every poll. Each presentation has its own generation token, so a late "media ended" event from an earlier item cannot complete a later one. Shutdown invalidates the in-flight generation, restores Holding, disconnects, and releases the lease.
 
 ### `played_obs` completion semantics
 
@@ -161,16 +163,17 @@ An item counts as completed only when **all** of these are true:
 
 - OBS confirmed the Content program scene, and the hold or video playback finished without an abort or error.
 - The OBS connection is still up and startup verification is still valid.
-- This worker still owns the claim: the queue entry is `playing` with the same claim id.
+- Holding was restored afterwards: OBS confirmed the Holding program scene and the content paths were cleared.
+- This worker still owns the claim: the queue entry is `playing` with the same claim id. A moderation revoke that already cancelled the row, or any other stale claim, writes nothing.
 
 The worker then writes:
 
 - Queue entry: `status: played`, `result: played_obs`.
 - Submission, only if it is still `approved`: `lastBroadcastResult: played_obs`. Its `status` is **not** changed, so it stays `approved`.
 
-`played_obs` means OBS accepted and showed the item locally. It does not prove that YouTube viewers saw it, because the worker cannot tell whether OBS is streaming. `obs` mode never writes `status: broadcast` or `result: broadcast`. Only `rtmp` mode does.
+`played_obs` means OBS accepted and showed the item locally and Holding was restored afterwards. It does not prove that YouTube viewers saw it. The worker refuses to claim while OBS streaming or recording is active, and it never starts either output. `obs` mode never writes `status: broadcast` or `result: broadcast`. Only `rtmp` mode does.
 
-If an item completed but Holding could not be confirmed afterwards, the item is still recorded as `played_obs`, and then the worker stops (see below).
+If Holding cannot be confirmed after the item, on failure, on disconnect, or on abort, the worker does not write `played_obs`. The item is `failed` (or the abort outcome, such as `cancelled` / `interrupted`). Staged files are kept when Holding was not restored. The worker then stops if Holding is still unconfirmed. A stale claim writes nothing.
 
 ### Failures and retries
 
@@ -180,11 +183,13 @@ If an item completed but Holding could not be confirmed afterwards, the item is 
 | Revoke / Reject while on air | `cancelled` (`revoked` when cancelled by the Revoke API, otherwise `aborted_not_approved`), never retried | Restores Holding, continues |
 | Skip | `skipped` (submission also marked `skipped` if still approved) | Restores Holding, continues |
 | Pause UGC, Ctrl+C / SIGTERM, lease lost | `interrupted`: requeued without using up an attempt | Restores Holding. Pause continues on Holding; Ctrl+C / SIGTERM stop with exit code 0; lease lost stops with exit code 1. |
-| OBS WebSocket disconnects mid-item | `interrupted` (requeued without using an attempt) or, if an OBS request or video wait was in flight, `failed` (retried with backoff as above) | Stops with exit code 1 |
-| OBS WebSocket disconnects while idle or paused | No item affected | Stops with exit code 1 on the next poll (`OBS presenter unhealthy: …` or a Holding error) |
-| Holding not confirmed after an item, while paused, or after a loop error | As above for the item | Stops with exit code 1. It never keeps claiming while Holding is unconfirmed. |
+| OBS WebSocket disconnects mid-item | `failed` when a request or the video wait was in flight (retried with backoff). Staged files are kept because Holding cannot be confirmed while disconnected. | Does not reconnect. Stops with exit code 1 |
+| OBS WebSocket disconnects while idle or paused | No item affected | Stops with exit code 1 on the next poll (`OBS presenter unhealthy: …` or a Holding error). No reconnect. |
+| Holding not confirmed after a presentation | `failed`, not `played_obs`: requeued with backoff, then `failed` after `BROADCAST_MAX_ATTEMPTS`. Staged files are kept. | Stops with exit code 1. It never keeps claiming while Holding is unconfirmed. |
+| Holding not confirmed while paused or after a loop error | As above for any item that was in flight | Stops with exit code 1. |
+| OBS streaming or recording is already on at startup, or is turned on before the next claim | No item claimed | Startup exits 1, or the loop stops with exit code 1 before `claimNext`. The worker does not start or stop the output. |
 
-There is **no automatic reconnect** to OBS. After a stop, fix OBS and start the worker again. Anything left `playing` is recovered on the next start. Use a process supervisor if you want automatic restarts.
+There is **no automatic reconnect** to OBS. After a stop, fix OBS and start the worker again. Anything left `playing` is recovered on the next start (requeued until `BROADCAST_MAX_ATTEMPTS`, then `failed`). Use a process supervisor if you want automatic restarts.
 
 On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switches OBS to Holding, disconnects and releases the lease. If OBS is already gone, it logs `shutdown: Holding not confirmed (…)`. A second Ctrl+C exits immediately with code 130, without that cleanup.
 
@@ -200,6 +205,8 @@ On a normal stop (Ctrl+C or SIGTERM), the worker aborts the current item, switch
 | `OBS source "…" missing from scene "…"` | Add the source directly to that scene (not inside a group), or fix the `OBS_SOURCE_*` override. |
 | `Holding scene not confirmed` or `Content scene not confirmed` | Something else changed the program scene. Make sure no plugin, hotkey or person is switching scenes while the worker runs. |
 | `OBS media input did not reach OBS_MEDIA_STATE_PLAYING in time`, or a media `STATE_ERROR` | Make sure `WB Video` is a Media Source using a local file and that OBS can read `BROADCAST_WORK_DIR`. |
+| `OBS streaming is ON` or `OBS recording is ON` | Turn streaming and recording off in OBS, then start the worker again. The worker will not claim while either output is active, and it will not start them. |
+| `Holding was not restored; refusing played_obs` | Holding did not confirm after presentation. The item is not `played_obs`. Staged files may still be in the work directory until the next start. |
 | Text or image items show nothing | `WB Text` and `WB Image` must be Image sources. A Text source will not display the PNG. |
 | `standby: another worker (…) is active` | Another worker, possibly in a different mode, holds the lease. Stop it, or wait about `BROADCAST_LEASE_TTL_MS` after it dies. |
 | `ffmpeg not found …`, `… lacks the drawtext filter …` or `Font not found …` | `obs` mode needs ffmpeg and a font too. Set `FFMPEG_PATH` or `BROADCAST_FONT_FILE`. |
@@ -248,13 +255,13 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 
 ## OBS mode checklist
 
-- [ ] OBS Studio 28+ on the worker machine, streaming to the WrittenBoard YouTube channel with the stream key set in OBS
+- [ ] OBS Studio 28+ on the worker machine, with streaming and recording **off** before the worker starts (the worker never starts either output)
 - [ ] WebSocket server enabled on port 4455 with authentication, and the password exported as `OBS_WEBSOCKET_PASSWORD`
 - [ ] `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` unset in the worker's environment
 - [ ] Scenes `WB Holding` and `WB Content` and the five `WB …` sources created (Image sources for text and image, a Media Source for video)
-- [ ] Worker starts, logs `OBS presenter ready`, and OBS shows Holding
-- [ ] Text, image and video items air on Content and return to Holding, and the queue shows `played_obs`
-- [ ] Revoke, Skip and Pause UGC return OBS to Holding immediately
+- [ ] Worker starts, logs `OBS presenter ready`, and OBS shows Holding with content paths blank
+- [ ] Text, image and video items air on Content, return to Holding, and the queue shows `played_obs` only after Holding is restored
+- [ ] Revoke, Skip, Pause UGC and shutdown return OBS to Holding immediately; a revoke that already cancelled the queue row is not overwritten
 - [ ] No `rtmp` worker is pushing to the same stream key
 
 ## Manual OBS checklist (worker not driving OBS)
@@ -271,6 +278,6 @@ libx264 at 720p30 `veryfast` needs about 1 to 1.5 vCPU.
 - The worker re-checks that a submission is still `approved` when it claims the item, and watches it the whole time it is on air.
 - RTMP mode refuses to start without `YOUTUBE_STREAM_KEY`, a working ffmpeg with drawtext, and a readable font. It will not mark an item `broadcast` unless local encoder delivery is proven. That proof is ffmpeg stdin acceptance on one process, not a viewer receipt.
 - Record mode will not write `played_record` unless the file encoder accepted every frame. It does not reconnect, and it does not mark the submission `broadcast`.
-- OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not `ws://`/`wss://` on loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, or when scenes or sources are missing or Holding cannot be confirmed.
+- OBS mode refuses to start without `OBS_WEBSOCKET_PASSWORD`, with an `OBS_WEBSOCKET_URL` that is not `ws://`/`wss://` on loopback port 4455, with `YOUTUBE_STREAM_KEY` or `BROADCAST_RTMP_URL` set, when scenes or sources are missing, when `WB Video` is not muted, when content paths are not blank, when Holding cannot be confirmed, or when OBS streaming or recording is already active. It checks streaming and recording again before every claim. `played_obs` requires Holding to be restored; otherwise the item fails and staged files are kept until the next start. Shutdown restores Holding when OBS is still connected, then releases the lease. There is no automatic OBS reconnect.
 - The stream key is removed from logged ffmpeg output, and the OBS WebSocket password from logged OBS and ffmpeg messages.
 - Dry-run, record and obs modes never write a `broadcast` result. Dry-run writes `played_dry_run` (submission status `broadcast_dry_run`). Record mode writes `played_record` and obs mode writes `played_obs`, and neither changes the submission status (only `lastBroadcastResult`).

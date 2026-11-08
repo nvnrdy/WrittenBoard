@@ -19,6 +19,14 @@ export type ObsPreparedMedia =
   | { kind: 'image'; filePath: string; holdMs: number }
   | { kind: 'video'; filePath: string; maxMs: number }
 
+/** Hard presentation timer for OBS video (ms), never above maxVideoSeconds. */
+export function videoPresentationMaxMs(maxVideoSeconds: number, durationSeconds: number | null | undefined): number {
+  return Math.min(
+    maxVideoSeconds * 1000,
+    Math.max(1000, Math.round((durationSeconds ?? maxVideoSeconds) * 1000)),
+  )
+}
+
 function stagingPath(cfg: WorkerConfig, claimId: string, suffix: string) {
   const safe = claimId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || randomUUID().slice(0, 8)
   return path.join(cfg.workDir, `obs-${safe}-${suffix}`)
@@ -173,10 +181,7 @@ export async function prepareObsMedia(
   const filePath = stagingPath(cfg, item.claimId, 'video.mp4')
   cleanupPaths.push(filePath)
   await prepareVideo(cfg, downloadPath, item.mimeType, filePath, signal)
-  const maxMs = Math.min(
-    cfg.maxVideoSeconds * 1000,
-    Math.max(1000, Math.round((item.durationSeconds ?? cfg.maxVideoSeconds) * 1000)),
-  )
+  const maxMs = videoPresentationMaxMs(cfg.maxVideoSeconds, item.durationSeconds)
   return { media: { kind: 'video', filePath, maxMs }, cleanupPaths }
 }
 

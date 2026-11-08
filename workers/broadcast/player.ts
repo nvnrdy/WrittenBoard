@@ -272,7 +272,8 @@ export async function playItem(
 
 /**
  * OBS-mode playback: same Firestore watches as playItem; presentation via ObsPresenter.
- * Never throws. Completion is gated so played_obs is not written when OBS is unhealthy.
+ * Never throws. Completion is gated so played_obs is not written when OBS is unhealthy
+ * or Holding was not restored.
  */
 export async function playItemObs(
   deps: ObsPlayerDeps,
@@ -305,6 +306,15 @@ export async function playItemObs(
       return { outcome: result.outcome, error: result.error, holdingRestored: result.holdingRestored }
     }
 
+    // Holding restore is mandatory before played_obs (prevents stale Content after claim finish).
+    if (!result.holdingRestored) {
+      return {
+        outcome: 'failed',
+        error: 'Holding was not restored; refusing played_obs',
+        holdingRestored: false,
+      }
+    }
+
     const blockedAfter = gateObsCompletion(
       deps.cfg.mode,
       deps.obsOk?.(),
@@ -312,9 +322,9 @@ export async function playItemObs(
     )
     if (blockedAfter) return { ...blockedAfter, holdingRestored: result.holdingRestored }
 
-    // Healthy presenter + present() completed is required for played_obs eligibility.
-    // This is still not verified YouTube broadcast.
-    return { outcome: 'completed', error: null, holdingRestored: result.holdingRestored }
+    // Healthy presenter + present() completed + Holding restored → played_obs eligible.
+    // Still not verified YouTube broadcast.
+    return { outcome: 'completed', error: null, holdingRestored: true }
   } catch (err) {
     if (ac.signal.aborted) return aborted()
     return { outcome: 'failed', error: (err as Error).message }
