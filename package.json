@@ -4,15 +4,22 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:staging": "tsx scripts/with-staging-env.ts next dev",
     "build": "next build",
+    "build:staging": "tsx scripts/with-staging-env.ts next build",
     "start": "next start",
     "lint": "next lint",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
+    "staging:grant-moderator": "tsx scripts/with-staging-env.ts tsx scripts/staging-grant-moderator.ts",
+    "staging:worker:record": "tsx scripts/with-staging-env.ts tsx scripts/staging-run-record-worker.ts",
+    "staging:worker:obs": "tsx scripts/staging-run-obs-worker.ts",
+    "staging:worker:rtmp": "tsx scripts/staging-run-rtmp-worker.ts",
     "cleanup:media": "tsx scripts/cleanup-media.ts",
-    "worker:dev": "tsx workers/broadcast-worker.ts"
+    "ops:preflight": "tsx scripts/ops-preflight.ts",
+    "worker:dev": "tsx scripts/dev-run-worker.ts"
   },
   "dependencies": {
     "@types/node": "^22.0.0",
@@ -22,6 +29,7 @@
     "firebase": "^11.10.0",
     "firebase-admin": "^13.0.0",
     "next": "^15.0.0",
+    "obs-websocket-js": "^5.0.8",
     "postcss": "^8.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

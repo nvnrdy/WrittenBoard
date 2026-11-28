@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { GoogleAuthProvider, createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth'
 import { firebaseClient } from '@/lib/firebase/client'
+import { appCheckHeader, clientApiHeaders } from '@/lib/firebase/api-headers'
 import { initAppCheck } from '@/lib/firebase/app-check'
 import { logAuthError, userAuthMessage } from '@/lib/firebase/auth-errors'
 import { AppHeader } from '@/components/app-shell/AppHeader'
@@ -33,7 +34,7 @@ export default function AuthPage() {
     const token = await user.getIdToken(true)
     const session = await fetch('/api/auth/session', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await appCheckHeader()) },
       body: JSON.stringify({ idToken: token }),
     })
     if (!session.ok) {
@@ -42,7 +43,7 @@ export default function AuthPage() {
       logAuthError('session', { code: `session/http-${session.status}`, message: detail.slice(0, 120) })
       throw err
     }
-    await fetch('/api/auth/profile', { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+    await fetch('/api/auth/profile', { method: 'POST', headers: await clientApiHeaders(token) })
     location.href = '/profile'
   }
 

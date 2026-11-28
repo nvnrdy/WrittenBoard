@@ -3,33 +3,51 @@ import { FieldValue } from 'firebase-admin/firestore'
 import { randomUUID } from 'node:crypto'
 import { db, getBucket } from '@/lib/firebase/admin'
 import { requireUser } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
+import {
+  EMULATOR_UPLOAD_TRANSPORT,
+  GCS_V4_TRANSPORT,
+  demoLoopbackEmulatorGate,
+  loopbackRequestOrigin,
+} from '@/lib/firebase/emulator-gate'
+import { isSafeActorUid } from '@/lib/reports/ids'
+import {
+  pendingObjectPath,
+  signedUploadRequest,
+  UPLOAD_URL_TTL_MS,
+  assertUploadRequest,
+} from '@/lib/media/upload-policy'
 
 export const runtime = 'nodejs'
 
 const DAY = 24 * 60 * 60 * 1000
-const ALLOWED = {
-  image: ['image/jpeg', 'image/png', 'image/webp'],
-  video: ['video/mp4', 'video/webm'],
-} as const
+
+async function releaseUploadReservation(uid: string, now: number) {
+  const limitRef = db.collection('rate_limits').doc(uid)
+  await db.runTransaction(async (tx) => {
+    const rateSnap = await tx.get(limitRef)
+    const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
+    const uploadCount = last > now - DAY ? Number(rateSnap.data()?.uploadPrepareCount || 0) : 0
+    tx.set(limitRef, {
+      uploadPrepareCount: Math.max(0, uploadCount - 1),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true })
+  })
+}
 
 export async function POST(req: Request) {
+  let uploadReserved = false
+  let reservedUid: string | null = null
+  let reservedAt = 0
   try {
+    await guardUserRequest(req)
     const user = await requireUser(req)
-    const body = await req.json()
-    const type = body?.type as 'image' | 'video' | undefined
-    const contentType = typeof body?.contentType === 'string' ? body.contentType : ''
-    const size = Number(body?.size || 0)
-    if (type !== 'image' && type !== 'video') {
+    if (!isSafeActorUid(user.uid)) {
       return NextResponse.json({ error: 'Invalid upload type' }, { status: 400 })
     }
-    const allowed: readonly string[] = ALLOWED[type]
-    if (!allowed.includes(contentType)) {
-      return NextResponse.json({ error: 'Unsupported content type' }, { status: 400 })
-    }
-    const max = type === 'image' ? 5 * 1024 * 1024 : 25 * 1024 * 1024
-    if (!Number.isFinite(size) || size <= 0 || size > max) {
-      return NextResponse.json({ error: 'Invalid file size' }, { status: 400 })
-    }
+    const body = await req.json()
+    const upload = assertUploadRequest(body?.type, body?.contentType, body?.size)
+    const max = upload.maxBytes
 
     const profile = await db.collection('profiles').doc(user.uid).get()
     if (!profile.data()?.displayName) {
@@ -58,26 +76,54 @@ export async function POST(req: Request) {
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true })
     })
+    // The slot is held only while signing runs, so concurrent requests still see it.
+    // A signing failure releases it; a URL that was actually returned keeps it.
+    uploadReserved = true
+    reservedUid = user.uid
+    reservedAt = now
 
-    const ext = contentType === 'image/jpeg' ? 'jpg' : String(contentType).split('/')[1]
-    const objectPath = `pending-uploads/${user.uid}/${randomUUID()}.${ext}`
-    const expires = Date.now() + 15 * 60 * 1000
-    const [uploadUrl] = await getBucket().file(objectPath).getSignedUrl({
-      version: 'v4',
-      action: 'write',
-      expires,
-      contentType,
-    })
+    const objectPath = pendingObjectPath(user.uid, randomUUID(), upload.extension)
+    const expires = Date.now() + UPLOAD_URL_TTL_MS
+    const signed = signedUploadRequest(upload.contentType, upload.size, expires)
+    // V4 signing stays the production path. The emulator transport is a separate
+    // loopback receiver and is never a stand-in for a GCS signed URL.
+    const gate = demoLoopbackEmulatorGate(process.env)
+    let uploadUrl: string
+    let transport: typeof GCS_V4_TRANSPORT | typeof EMULATOR_UPLOAD_TRANSPORT
+    if (gate.ok) {
+      const origin = loopbackRequestOrigin(req)
+      if (!origin) throw new Error('Could not prepare upload')
+      const grantId = randomUUID()
+      await db.collection('emulator_upload_grants').doc(grantId).set({
+        uid: user.uid,
+        storagePath: objectPath,
+        contentType: upload.contentType,
+        size: upload.size,
+        kind: upload.kind,
+        expiresAtMs: expires,
+      })
+      uploadUrl = `${origin}/api/uploads/emulator-put?grant=${grantId}`
+      transport = EMULATOR_UPLOAD_TRANSPORT
+    } else {
+      const [signedUrl] = await getBucket().file(objectPath).getSignedUrl(signed.options)
+      uploadUrl = signedUrl
+      transport = GCS_V4_TRANSPORT
+    }
 
+    uploadReserved = false
     return NextResponse.json({
       ok: true,
+      transport,
       storagePath: objectPath,
       uploadUrl,
-      headers: { 'Content-Type': contentType },
+      headers: signed.headers,
       maxBytes: max,
       expiresAt: new Date(expires).toISOString(),
     })
   } catch (e: any) {
+    if (uploadReserved && reservedUid) {
+      try { await releaseUploadReservation(reservedUid, reservedAt) } catch { /* best effort */ }
+    }
     return NextResponse.json({ error: e.status ? e.message : 'Could not prepare upload' }, { status: e.status || 500 })
   }
 }

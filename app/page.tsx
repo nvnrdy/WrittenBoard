@@ -16,6 +16,7 @@ export default async function HomePage() {
       youtubeChannelUrl={process.env.NEXT_PUBLIC_YOUTUBE_CHANNEL_URL}
       nowShowing={queue.nowShowing}
       upNext={queue.upNext}
+      onAirSubmissionId={queue.onAirSubmissionId}
       signedIn={!!user}
       isStaff={user ? isModerator(user) : false}
     />

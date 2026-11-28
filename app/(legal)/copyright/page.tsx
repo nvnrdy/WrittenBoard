@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { LegalShell } from '@/components/legal/LegalShell'
 
 export default function Copyright() {
@@ -18,7 +19,8 @@ export default function Copyright() {
         <li>Your physical or electronic signature</li>
       </ul>
       <p>
-        Moderators review copyright reports in the admin reports queue. Valid claims lead to removal from the
+        Moderators review copyright reports in the admin reports queue. Signed-in users can file one from the{' '}
+        <Link href="/report">report form</Link> (reason: Copyright). Valid claims lead to removal from the
         queue and/or media deletion. Repeat infringers may be suspended. This page is not a substitute for a
         DMCA agent designation where required by law.
       </p>

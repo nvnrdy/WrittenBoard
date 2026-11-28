@@ -1,44 +1,81 @@
 /**
- * Offline media cleanup entrypoint for cron / Cloud Scheduler.
- * Prefer CLEANUP_JOB_SECRET against POST /api/cleanup/media when the app is deployed.
+ * Bounded media cleanup for a later owner-operated job.
+ * Validates the environment before importing Firebase Admin. Default is dry-run.
+ * Does not load a local env file.
  */
-import { FieldValue, Timestamp } from 'firebase-admin/firestore'
-import { db, getBucket } from '../lib/firebase/admin'
+import { assertCleanupScript } from '../lib/ops/safeguards'
+import {
+  CLEANUP_PENDING_LIMIT,
+  CLEANUP_SUBMISSION_LIMIT,
+  REJECTED_MEDIA_RETENTION_MS,
+  executeMediaCleanup,
+  planMediaCleanup,
+} from '../lib/ops/cleanup'
+
+function updatedAtMs(value: unknown): number {
+  if (value && typeof value === 'object' && 'toMillis' in value && typeof value.toMillis === 'function') {
+    return value.toMillis()
+  }
+  return Number.NaN
+}
 
 async function main() {
+  const decision = assertCleanupScript(process.env)
+  const { FieldValue, Timestamp } = await import('firebase-admin/firestore')
+  const { db, getBucket } = await import('../lib/firebase/admin')
+  const nowMs = Date.now()
   const bucket = getBucket()
-  const cutoffRejected = Timestamp.fromMillis(Date.now() - 30 * 24 * 60 * 60 * 1000)
   const rejected = await db.collection('submissions')
     .where('status', 'in', ['rejected', 'revoked'])
-    .where('updatedAt', '<=', cutoffRejected)
-    .limit(200)
+    .where('updatedAt', '<=', Timestamp.fromMillis(nowMs - REJECTED_MEDIA_RETENTION_MS))
+    .limit(CLEANUP_SUBMISSION_LIMIT)
     .get()
-
-  let deletedObjects = 0
-  for (const doc of rejected.docs) {
-    const path = doc.data().storagePath
-    if (path) {
-      await bucket.file(path).delete({ ignoreNotFound: true })
-      deletedObjects++
-      await doc.ref.update({ storagePath: null, mediaPurgedAt: FieldValue.serverTimestamp() })
-    }
-  }
-
-  const [pendingFiles] = await bucket.getFiles({ prefix: 'pending-uploads/', maxResults: 500 })
-  const dayAgo = Date.now() - 24 * 60 * 60 * 1000
+  const [pendingFiles] = await bucket.getFiles({ prefix: 'pending-uploads/', maxResults: CLEANUP_PENDING_LIMIT })
+  const pending: { name: string; timeCreatedMs: number }[] = []
   for (const file of pendingFiles) {
     const [meta] = await file.getMetadata()
-    const created = new Date(meta.timeCreated || 0).getTime()
-    if (created && created < dayAgo) {
-      await file.delete({ ignoreNotFound: true })
-      deletedObjects++
-    }
+    pending.push({
+      name: file.name,
+      timeCreatedMs: new Date(meta.timeCreated || 0).getTime(),
+    })
   }
-
-  console.log(JSON.stringify({ ok: true, deletedObjects, scannedRejected: rejected.size }))
+  const plan = planMediaCleanup({
+    submissions: rejected.docs.map((doc) => {
+      const data = doc.data()
+      return {
+        id: doc.id,
+        status: data.status,
+        updatedAtMs: updatedAtMs(data.updatedAt),
+        storagePath: data.storagePath,
+      }
+    }),
+    pending,
+      nowMs,
+    })
+  const result = await executeMediaCleanup(plan, {
+    deleteObject: async (path) => {
+      await bucket.file(path).delete({ ignoreNotFound: true })
+    },
+    markPurged: async (id) => {
+      await db.collection('submissions').doc(id).update({
+        storagePath: null,
+        mediaPurgedAt: FieldValue.serverTimestamp(),
+      })
+    },
+    writeAudit: async (meta) => {
+      await db.collection('audit_logs').add({
+        actorUid: 'cleanup-script',
+        action: 'media_cleanup',
+        meta,
+        createdAt: FieldValue.serverTimestamp(),
+      })
+    },
+  }, { dryRun: decision.dryRun })
+  console.log(JSON.stringify(result))
 }
 
 main().catch((e) => {
-  console.error(e)
+  const message = e instanceof Error ? e.message : 'Cleanup failed'
+  console.error(message)
   process.exit(1)
 })

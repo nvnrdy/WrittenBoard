@@ -20,3 +20,12 @@ test('legal stubs render', async ({ page }) => {
   await page.goto('/privacy')
   await expect(page.getByRole('heading', { name: /Privacy Policy/i })).toBeVisible()
 })
+
+test('report and ops console require sign-in', async ({ page }) => {
+  await page.goto('/report')
+  await expect(page).toHaveURL(/\/auth/)
+  await expect(page.getByRole('heading', { name: /Sign in|Create account/i })).toBeVisible()
+  await page.goto('/admin')
+  await expect(page).toHaveURL(/\/auth/)
+  await expect(page.getByRole('heading', { name: 'Ops console' })).toHaveCount(0)
+})
