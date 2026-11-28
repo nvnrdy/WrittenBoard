@@ -1,7 +1,7 @@
 {
   "note": "Example only. Do not apply this from a task workspace. An owner creates the paused staging job later, checks a dry-run, then points a separate production job at the hosted app.",
   "jobId": "writtenboard-media-cleanup",
-  "project": "<staging-project>",
+  "project": "writtenboard-staging",
   "location": "asia-southeast1",
   "schedule": "0 4 * * *",
   "timeZone": "Etc/UTC",

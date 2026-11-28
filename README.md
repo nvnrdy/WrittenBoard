@@ -94,6 +94,7 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 - [DNS & custom domain](docs/dns-and-domain.md)
 - [Cleanup, App Check, storage trust](docs/cleanup-and-trust.md)
 - [Auth domain branding](docs/auth-domain-branding.md)
+- [Staging project](docs/staging.md)
 
 ## Release readiness
 
@@ -117,6 +118,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\emulator-e2e-lifecycle.ps1
 That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboard` only. It does not load `.env.local`, deploy, start the broadcast worker, or open OBS or YouTube. By default it rebuilds with a public synthetic web config. `WRITTENBOARD_REUSE_NEXT_BUILD=1` keeps a build that was just produced with that same public config. The browser connects to the Auth emulator at `127.0.0.1:9099`. Allowlisted loopback HTTP sessions work only while that demo gate is on. Upload bytes in that run go to the emulator-loopback receiver, which is not a GCS V4 signed URL and does not verify bucket CORS. The consolidated round 2 lifecycle reused one such build and exited 0 with 160/160 checks, including a browser sign-in, image upload, report, and moderator resolve (Playwright 3 passed, 8.5s). Signed-out smoke against that same build was 4 passed (12.3s). RTMP and OBS failures use in-memory fakes. ffmpeg was not started. The temporary `next start` process is stopped before the command exits. Deep encoder and OBS websocket cases stay in `tests/broadcast-rtmp-delivery.test.ts` and `tests/broadcast-obs.test.ts`.
 
 ## Staging checklist
+- Project `writtenboard-staging` alias and templates: [docs/staging.md](docs/staging.md), `.env.staging.example`, `apphosting.staging.example.yaml`, `npm run dev:staging`. Use private `.env.staging` — never copy over `.env.local`. Default Firebase project stays `demo-writtenboard`; production `apphosting.yaml` is unchanged.
 - [ ] `package-lock.json` committed after `npm install`
 - [ ] type-check, lint, unit tests, production build pass
 - [ ] App Hosting has `NEXT_PUBLIC_FIREBASE_*` at **BUILD** time (`apphosting.yaml`)

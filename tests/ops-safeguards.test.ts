@@ -408,6 +408,145 @@ describe('deployment files and recovery procedure', () => {
     }).ok).toBe(false)
   })
 
+  it('keeps demo default, production alias, and staging alias isolated', () => {
+    const rc = JSON.parse(files.firebaserc) as {
+      projects: { default: string; demo: string; staging: string; production: string }
+    }
+    expect(rc.projects.default).toBe('demo-writtenboard')
+    expect(rc.projects.demo).toBe('demo-writtenboard')
+    expect(rc.projects.staging).toBe('writtenboard-staging')
+    expect(rc.projects.production).toBe('writtenboard')
+
+    const stagingEnv = read('.env.staging.example')
+    expect(stagingEnv).toMatch(/^NEXT_PUBLIC_FIREBASE_PROJECT_ID=writtenboard-staging$/m)
+    expect(stagingEnv).toMatch(/^FIREBASE_PROJECT_ID=writtenboard-staging$/m)
+    expect(stagingEnv).toMatch(/^NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=writtenboard-staging\.firebaseapp\.com$/m)
+    expect(stagingEnv).toMatch(/^NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=writtenboard-staging\.firebasestorage\.app$/m)
+    expect(stagingEnv).toMatch(/^FIREBASE_STORAGE_BUCKET=writtenboard-staging\.firebasestorage\.app$/m)
+    expect(stagingEnv).toMatch(/^NEXT_PUBLIC_FIREBASE_APP_ID=1:676552544584:web:1921658e639d260efca37d$/m)
+    expect(stagingEnv).toMatch(/^WRITTENBOARD_ENV=staging$/m)
+    expect(stagingEnv).toMatch(/^NEXT_PUBLIC_FIREBASE_API_KEY=\s*$/m)
+    expect(stagingEnv).toMatch(/^FIREBASE_PRIVATE_KEY=\s*$/m)
+    expect(stagingEnv).toMatch(/^FIREBASE_CLIENT_EMAIL=\s*$/m)
+    expect(stagingEnv).toMatch(/^APP_CHECK_MODE=off$/m)
+    expect(stagingEnv).toMatch(/\.env\.staging/)
+    expect(stagingEnv).toMatch(/dev:staging|with-staging-env/)
+    expect(stagingEnv.toLowerCase()).toContain('never copy over or edit `.env.local`')
+    expect(stagingEnv).not.toMatch(/Copy to \.env\.local/i)
+    expect(stagingEnv).not.toContain('writtenboard.firebaseapp.com')
+    expect(stagingEnv).not.toContain('writtenboard.firebasestorage.app')
+    expect(stagingEnv).not.toContain('1:865548014840')
+    expect(stagingEnv).not.toMatch(/^NEXT_PUBLIC_FIREBASE_PROJECT_ID=writtenboard$/m)
+    expect(stagingEnv).not.toMatch(/^FIREBASE_PROJECT_ID=writtenboard$/m)
+
+    const stagingHost = read('apphosting.staging.example.yaml')
+    expect(stagingHost).toContain('writtenboard-staging')
+    expect(stagingHost).toContain('writtenboard-staging.firebaseapp.com')
+    expect(stagingHost).toContain('writtenboard-staging.firebasestorage.app')
+    expect(stagingHost).toContain('1:676552544584:web:1921658e639d260efca37d')
+    expect(stagingHost).toContain('WRITTENBOARD_ENV')
+    expect(stagingHost).toContain('REPLACE_WITH_STAGING_WEB_API_KEY')
+    expect(stagingHost).not.toMatch(/variable:\s*FIREBASE_PRIVATE_KEY|variable:\s*FIREBASE_CLIENT_EMAIL|variable:\s*WRITTENBOARD_CONFIRM_PRODUCTION/)
+    expect(stagingHost).not.toContain('writtenboard.firebaseapp.com')
+    expect(stagingHost).not.toContain('writtenboard.firebasestorage.app')
+    expect(stagingHost).not.toContain('1:865548014840')
+
+    expect(read('apphosting.yaml')).toContain('writtenboard.firebasestorage.app')
+    expect(read('apphosting.yaml')).not.toContain('writtenboard-staging')
+    const stagingDoc = read('docs/staging.md')
+    expect(stagingDoc).toContain('writtenboard-staging')
+    expect(stagingDoc).toContain('.env.staging')
+    expect(stagingDoc).toContain('dev:staging')
+    expect(stagingDoc).toContain('Do not copy staging values into `.env.local`')
+    expect(stagingDoc).not.toMatch(/Copy to `\.env\.local`/i)
+
+    const ignore = read('.gitignore')
+    expect(ignore).toContain('!.env.staging.example')
+    expect(ignore).toMatch(/^\.env\.staging$/m)
+
+    const loader = read('scripts/with-staging-env.ts')
+    expect(loader).toContain('writtenboard-staging')
+    expect(loader).toContain('.env.staging')
+    expect(loader.toLowerCase()).toContain('never reads, writes, prints, or deletes')
+    expect(loader).toContain('__NEXT_PROCESSED_ENV')
+    expect(read('package.json')).toContain('dev:staging')
+    expect(read('package.json')).toContain('build:staging')
+  })
+
+  it('staging env parser accepts staging ids and rejects production', async () => {
+    const {
+      parseEnvFile,
+      assertStagingEnv,
+      prepareStagingProcessEnv,
+      STAGING_APP_ID,
+      STAGING_BUCKET,
+    } = await import('../scripts/with-staging-env')
+    const ok = parseEnvFile(read('.env.staging.example'))
+    ok.NEXT_PUBLIC_FIREBASE_API_KEY = 'test-public-key'
+    expect(() => assertStagingEnv(ok)).not.toThrow()
+
+    expect(() => assertStagingEnv({ ...ok, NEXT_PUBLIC_FIREBASE_API_KEY: '' })).toThrow(/API_KEY/)
+    expect(() => assertStagingEnv({ ...ok, WRITTENBOARD_ENV: '' })).toThrow(/WRITTENBOARD_ENV/)
+    expect(() => assertStagingEnv({
+      ...ok,
+      FIREBASE_PROJECT_ID: 'writtenboard',
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'writtenboard',
+    })).toThrow(/must not be production/)
+    expect(() => assertStagingEnv({
+      ...ok,
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: 'writtenboard.firebaseapp.com',
+    })).toThrow(/AUTH_DOMAIN/)
+    expect(() => assertStagingEnv({
+      ...ok,
+      NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: 'writtenboard.firebasestorage.app',
+      FIREBASE_STORAGE_BUCKET: 'writtenboard.firebasestorage.app',
+    })).toThrow(/must not be production/)
+    expect(() => assertStagingEnv({
+      ...ok,
+      FIREBASE_CLIENT_EMAIL: 'admin@writtenboard.iam.gserviceaccount.com',
+    })).toThrow(/FIREBASE_CLIENT_EMAIL/)
+    expect(() => assertStagingEnv({
+      ...ok,
+      NEXT_PUBLIC_FIREBASE_APP_ID: '1:865548014840:web:b517fe47bdbfa347dad70d',
+    })).toThrow(/APP_ID/)
+
+    // NODE_ENV is required by Next's ProcessEnv augmentation; 'test' matches Vitest.
+    const isolated = prepareStagingProcessEnv({
+      NODE_ENV: 'test',
+      PATH: '/usr/bin',
+      FIREBASE_PRIVATE_KEY: 'PARENT_PROD_KEY_SHOULD_NOT_LEAK',
+      FIREBASE_CLIENT_EMAIL: 'admin@writtenboard.iam.gserviceaccount.com',
+      GOOGLE_APPLICATION_CREDENTIALS: 'C:/secrets/writtenboard-prod.json',
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'writtenboard',
+      FIREBASE_PROJECT_ID: 'writtenboard',
+      NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: 'writtenboard.firebasestorage.app',
+      SOME_UNRELATED: 'keep-me',
+      __NEXT_PROCESSED_ENV: undefined,
+    }, ok)
+    expect(isolated.SOME_UNRELATED).toBe('keep-me')
+    expect(isolated.__NEXT_PROCESSED_ENV).toBe('1')
+    expect(isolated.FIREBASE_PRIVATE_KEY).toBe('')
+    expect(isolated.FIREBASE_CLIENT_EMAIL).toBe('')
+    expect(isolated.GOOGLE_APPLICATION_CREDENTIALS).toBeUndefined()
+    expect(isolated.NEXT_PUBLIC_FIREBASE_PROJECT_ID).toBe('writtenboard-staging')
+    expect(isolated.FIREBASE_PROJECT_ID).toBe('writtenboard-staging')
+    expect(isolated.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET).toBe(STAGING_BUCKET)
+    expect(isolated.NEXT_PUBLIC_FIREBASE_APP_ID).toBe(STAGING_APP_ID)
+    expect(isolated.NEXT_PUBLIC_FIREBASE_API_KEY).toBe('test-public-key')
+    expect(Object.values(isolated).join('\n')).not.toContain('PARENT_PROD_KEY_SHOULD_NOT_LEAK')
+    expect(Object.values(isolated).join('\n')).not.toContain('writtenboard-prod.json')
+  })
+
+  it('staging loader source blocks .env.local merge and never opens that file', () => {
+    const loader = read('scripts/with-staging-env.ts')
+    expect(loader).toContain("__NEXT_PROCESSED_ENV")
+    expect(loader).toContain('STAGING_ENV_CLEAR_KEYS')
+    expect(loader).toContain('prepareStagingProcessEnv')
+    expect(loader).toContain('REQUIRED_STAGING_KEYS')
+    expect(loader).not.toMatch(/readFileSync\([^)]*\.env\.local/)
+    expect(loader).not.toMatch(/['"]\.env\.local['"]/)
+  })
+
   it('documents every recovery topic and keeps the entrypoints ordered', () => {
     expect(recoveryTopicIds()).toEqual([...RECOVERY_TOPICS])
     for (const decision of recoveryDecisions()) {

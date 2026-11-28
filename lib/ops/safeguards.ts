@@ -282,6 +282,27 @@ export function assertWorkerMayStart(env: Env, mode: string): void {
   }
 }
 
+/**
+ * Guard for `npm run worker:dev` only.
+ * Allows emulator and staging; always refuses production (even with confirm).
+ * Does not weaken assertWorkerMayStart — production still requires confirms on a non-dev entrypoint.
+ */
+export function assertDevWorkerMayStart(env: Env, mode: string): void {
+  const snapshot = assessRuntime(env)
+  requireConfigured(snapshot, 'worker:dev')
+  if (snapshot.classification === 'production') {
+    refuse(
+      'Refusing worker:dev against production Firebase. Use the emulator (demo-writtenboard + loopback hosts) or staging (WRITTENBOARD_ENV=staging). Production requires a deliberate non-dev worker entrypoint with WRITTENBOARD_CONFIRM_PRODUCTION=worker or worker-rtmp.',
+    )
+  }
+  if (snapshot.classification !== 'emulator' && snapshot.classification !== 'staging') {
+    refuse(
+      `Refusing worker:dev: only emulator or staging environments are allowed (got ${snapshot.classification})`,
+    )
+  }
+  assertWorkerMayStart(env, mode)
+}
+
 /** Synthetic CI build: public project ids are allowed; credentials and confirms are not. */
 export function assertCiBuild(env: Env = process.env): void {
   const snapshot = assessRuntime(env)
