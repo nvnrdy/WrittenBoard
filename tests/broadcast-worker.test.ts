@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import path, { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { layoutText, measureEm, normalizeText, textBlockHeight, wrapText } from '../workers/broadcast/text-layout'
 import { planFinish, planRecovery, retryDelayMs, type FinishInput } from '../workers/broadcast/transitions'
@@ -218,6 +219,10 @@ describe('record completion gate', () => {
 
 describe('encoder sink file vs rtmp', () => {
   const silent = () => undefined
+  // Portable absolute paths: loadConfig path.resolve()'s record targets; a Windows-only
+  // absolute string is treated as relative on Linux CI and breaks exact-path assertions.
+  const testWorkDir = path.resolve(tmpdir(), 'wb-encoder-test-work')
+  const recordTarget = (name: string) => path.resolve(testWorkDir, name)
 
   function fakeChild(
     exit?: { code: number | null; afterMs: number; stderr?: string },
@@ -274,25 +279,25 @@ describe('encoder sink file vs rtmp', () => {
       return loadConfig({
         BROADCAST_MODE: 'record',
         BROADCAST_RECORD_FILE: outputTarget,
-        BROADCAST_WORK_DIR: 'D:\\tmp\\wb-work',
+        BROADCAST_WORK_DIR: testWorkDir,
       })
     }
     return loadConfig({
       BROADCAST_MODE: 'rtmp',
       YOUTUBE_STREAM_KEY: 'test-key',
       BROADCAST_RTMP_URL: 'rtmp://a.rtmp.youtube.com/live2',
-      BROADCAST_WORK_DIR: 'D:\\tmp\\wb-work',
+      BROADCAST_WORK_DIR: testWorkDir,
     })
   }
 
   it('detects rtmp vs file targets', () => {
     expect(isRtmpOutputTarget('rtmp://a.rtmp.youtube.com/live2/key')).toBe(true)
     expect(isRtmpOutputTarget('rtmps://example/live/key')).toBe(true)
-    expect(isRtmpOutputTarget('D:\\PROJECTS\\writtenboard\\workers\\.work\\emulator-record.flv')).toBe(false)
+    expect(isRtmpOutputTarget(recordTarget('emulator-record.flv'))).toBe(false)
   })
 
   it('file-open failure is detected and does not report a healthy encoder', async () => {
-    const existing = 'D:\\PROJECTS\\writtenboard\\workers\\.work\\emulator-record.flv'
+    const existing = recordTarget('emulator-record.flv')
     let spawns = 0
     const sink = new EncoderSink(cfg('record', existing), silent, {
       fileStartupGraceMs: 80,
@@ -313,7 +318,7 @@ describe('encoder sink file vs rtmp', () => {
   })
 
   it('existing output path does not block a new unique record target from starting', async () => {
-    const unique = 'D:\\PROJECTS\\writtenboard\\workers\\.work\\emulator-record-20990101-000000.flv'
+    const unique = recordTarget('emulator-record-20990101-000000.flv')
     const sink = new EncoderSink(cfg('record', unique), silent, {
       fileStartupGraceMs: 40,
       spawn: (_cmd, args) => {
@@ -379,7 +384,7 @@ describe('encoder sink file vs rtmp', () => {
     expect(rtmpCfg.videoBitrateKbps).toBe(2500)
 
     const recordArgs = new EncoderSink(
-      cfg('record', 'D:\\PROJECTS\\writtenboard\\workers\\.work\\cbr-check.flv'),
+      cfg('record', recordTarget('cbr-check.flv')),
       silent,
     ).args()
     expect(recordArgs).not.toContain('-minrate')
@@ -487,7 +492,7 @@ describe('encoder sink file vs rtmp', () => {
       BROADCAST_MODE: 'rtmp',
       YOUTUBE_STREAM_KEY: secret,
       BROADCAST_RTMP_URL: 'rtmp://a.rtmp.youtube.com/live2',
-      BROADCAST_WORK_DIR: 'D:\\tmp\\wb-work',
+      BROADCAST_WORK_DIR: testWorkDir,
     })
     expect(rtmpCfg.outputTarget).toContain(secret)
     expect(rtmpCfg.redact).toContain(secret)
@@ -541,7 +546,7 @@ describe('encoder sink file vs rtmp', () => {
     const recordLogs: string[] = []
     let recordStdio: unknown = null
     const record = new EncoderSink(
-      cfg('record', 'D:\\PROJECTS\\writtenboard\\workers\\.work\\diag-record.flv'),
+      cfg('record', recordTarget('diag-record.flv')),
       (m) => recordLogs.push(m),
       {
         diagIntervalMs: 40,
