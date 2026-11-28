@@ -14,10 +14,42 @@ describe('content security policy', () => {
     const policy = contentSecurityPolicy({})
     expect(policy.startsWith("default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests;")).toBe(true)
     expect(policy).toContain("script-src 'self' 'unsafe-inline' https://www.youtube.com")
+    expect(policy).not.toContain("'unsafe-eval'")
     expect(policy).toContain('https://writtenboard.firebaseapp.com')
     expect(policy).toContain('https://writtenboard.web.app')
+    expect(policy).not.toContain('https://writtenboard-staging.firebaseapp.com')
     expect(policy).not.toContain('127.0.0.1')
     expect(policy).not.toContain('localhost')
+  })
+
+  it('allows staging Auth helper origin only for writtenboard-staging', () => {
+    const staging = contentSecurityPolicy({
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'writtenboard-staging',
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: 'writtenboard-staging.firebaseapp.com',
+    })
+    expect(staging).toContain('frame-src ')
+    expect(staging).toContain('https://writtenboard-staging.firebaseapp.com')
+    expect(staging).toMatch(/frame-src[^;]*https:\/\/writtenboard-staging\.firebaseapp\.com/)
+    expect(staging).toMatch(/connect-src[^;]*https:\/\/writtenboard-staging\.firebaseapp\.com/)
+    expect(staging).toContain('https://writtenboard.firebaseapp.com')
+
+    const production = contentSecurityPolicy({
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'writtenboard',
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: 'writtenboard.firebaseapp.com',
+      NODE_ENV: 'production',
+    })
+    expect(production).toContain('https://writtenboard.firebaseapp.com')
+    expect(production).toContain('https://writtenboard.web.app')
+    expect(production).not.toContain('https://writtenboard-staging.firebaseapp.com')
+    expect(production).not.toContain("'unsafe-eval'")
+  })
+
+  it('allows unsafe-eval in script-src only when NODE_ENV is development', () => {
+    const development = contentSecurityPolicy({ NODE_ENV: 'development' })
+    expect(development).toContain("script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.youtube.com")
+    const production = contentSecurityPolicy({ NODE_ENV: 'production' })
+    expect(production).toContain("script-src 'self' 'unsafe-inline' https://www.youtube.com")
+    expect(production).not.toContain("'unsafe-eval'")
   })
 
   it('allows only the demo loopback auth emulator when the public build opts in', () => {

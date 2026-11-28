@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { contentSecurityPolicy } from '../lib/firebase/content-security-policy.mjs'
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), 'utf8')
 
@@ -146,18 +147,23 @@ describe('Firebase security regression checks', () => {
 
   it('CSP allows Firebase Auth helper iframes without wildcards or disabling CSP', () => {
     const config = read('next.config.mjs')
-    const policy = read('lib/firebase/content-security-policy.mjs')
     expect(config).toContain("key: 'Content-Security-Policy'")
     expect(config).toContain('contentSecurityPolicy()')
-    expect(policy).toContain('https://writtenboard.firebaseapp.com')
-    expect(policy).toContain('https://writtenboard.web.app')
-    expect(policy).toContain('https://accounts.google.com')
-    expect(policy).toMatch(/frame-src[^']*writtenboard\.firebaseapp\.com/)
+    expect(config).not.toContain("Content-Security-Policy', value: ''")
+
+    // Assert the generated header value, not source formatting (frame origins are joined at runtime).
+    const policy = contentSecurityPolicy({
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'writtenboard',
+      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: 'writtenboard.firebaseapp.com',
+      NODE_ENV: 'production',
+    })
+    expect(policy).toMatch(/frame-src[^;]*https:\/\/writtenboard\.firebaseapp\.com/)
+    expect(policy).toMatch(/frame-src[^;]*https:\/\/writtenboard\.web\.app/)
+    expect(policy).toMatch(/frame-src[^;]*https:\/\/accounts\.google\.com/)
     expect(policy).toContain('https://www.google.com/recaptcha/')
     expect(policy).toContain('https://firebaseappcheck.googleapis.com')
     expect(policy).toContain('upgrade-insecure-requests')
-    expect(policy).not.toContain("frame-src *")
-    expect(config).not.toContain("Content-Security-Policy', value: ''")
-    expect(policy).not.toContain("value: ''")
+    expect(policy).not.toMatch(/frame-src[^;]*\s\*(;|$)/)
+    expect(policy).not.toContain('frame-src *')
   })
 })
