@@ -10,7 +10,7 @@ import { loadConfig, parseObsWebsocketUrl, redactSecrets, type WorkerConfig } fr
 import { planFinish, planRecovery, type FinishInput } from '../workers/broadcast/transitions'
 import { gateObsCompletion, playItemObs, type ObsPlayerDeps } from '../workers/broadcast/player'
 import { BroadcastQueue } from '../workers/broadcast/queue'
-import { ObsPresenter } from '../workers/broadcast/obs/presenter'
+import { ObsPresenter, OBS_OUTPUT_IDLE_POLL_MS } from '../workers/broadcast/obs/presenter'
 import type { ObsClient, ObsCall } from '../workers/broadcast/obs/client'
 import { ObsMediaInputAction, ObsMediaState, DEFAULT_OBS_SCENES, DEFAULT_OBS_SOURCES } from '../workers/broadcast/obs/constants'
 import type { ClaimedItem } from '../workers/broadcast/queue'
@@ -827,6 +827,104 @@ describe('OBS reliability (Stage 2D)', () => {
     const presenter = await readyPresenter()
     client.streamActive = true
     await expect(presenter.assertOutputsIdle('pre-claim')).rejects.toThrow(/streaming is ON/i)
+  })
+
+  async function waitForProgramScene(scene: string, timeoutMs = 2000) {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (client.programScene === scene) return
+      await sleep(20)
+    }
+    throw new Error(`timed out waiting for program scene ${scene} (got ${client.programScene})`)
+  }
+
+  it('interrupts when OBS streaming starts mid-playback and refuses completion', async () => {
+    // Re-spy (same pattern as media-prep failure) so mockImplementation stays typed.
+    prepareSpy?.mockRestore()
+    prepareSpy = vi.spyOn(obsMedia, 'prepareObsMedia').mockImplementation(async (_cfg, item) => {
+      stagedPath = path.join(workDir, `mock-${item.claimId}.bin`)
+      writeFileSync(stagedPath, 'staged')
+      return { media: { kind: 'text', filePath: stagedPath, holdMs: 2000 }, cleanupPaths: [stagedPath] }
+    })
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({ claimId: 'claim-mid-stream' }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    await waitForProgramScene(DEFAULT_OBS_SCENES.content)
+    client.streamActive = true
+    const result = await playing
+    expect(result.outcome).toBe('interrupted')
+    expect(result.outcome).not.toBe('completed')
+    expect(result.error).toMatch(/streaming became ON during playback/i)
+    expect(result.holdingRestored).toBe(true)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
+    expect(client.enabled['11']).toBe(false) // text hidden
+    expect(client.inputSettings[DEFAULT_OBS_SOURCES.text]?.file).toBe('')
+    expect(existsSync(stagedPath)).toBe(false)
+    const plan = planFinish({
+      outcome: result.outcome,
+      mode: 'obs',
+      claimId: 'claim-mid-stream',
+      maxAttempts: 3,
+      now: Date.now(),
+      error: result.error,
+      queue: { exists: true, status: 'playing', claimId: 'claim-mid-stream', attempts: 1 },
+      submission: { exists: true, status: 'approved' },
+    })
+    expect(plan.queueUpdate?.result).toBe('interrupted')
+    expect(plan.queueUpdate?.result).not.toBe('played_obs')
+    expect(plan.aired).toBe(false)
+  })
+
+  it('interrupts when OBS recording starts mid-playback and refuses completion', async () => {
+    prepareSpy?.mockRestore()
+    prepareSpy = vi.spyOn(obsMedia, 'prepareObsMedia').mockImplementation(async (_cfg, item) => {
+      stagedPath = path.join(workDir, `mock-${item.claimId}.bin`)
+      writeFileSync(stagedPath, 'staged')
+      return { media: { kind: 'text', filePath: stagedPath, holdMs: 2000 }, cleanupPaths: [stagedPath] }
+    })
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({ claimId: 'claim-mid-record' }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    await waitForProgramScene(DEFAULT_OBS_SCENES.content)
+    client.recordActive = true
+    const result = await playing
+    expect(result.outcome).toBe('interrupted')
+    expect(result.outcome).not.toBe('completed')
+    expect(result.error).toMatch(/recording became ON during playback/i)
+    expect(result.holdingRestored).toBe(true)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
+    expect(client.enabled['11']).toBe(false)
+    expect(existsSync(stagedPath)).toBe(false)
+  })
+
+  it('interrupts video presentation when streaming starts during media wait', async () => {
+    const presenter = await readyPresenter()
+    const playing = presenter.present(
+      claimed({
+        type: 'video',
+        claimId: 'claim-mid-stream-video',
+        storagePath: 'v',
+        mimeType: 'video/mp4',
+        durationSeconds: 20,
+      }),
+      { file: () => ({ createReadStream: () => Readable.from([]) }) },
+      new AbortController().signal,
+    )
+    await waitForProgramScene(DEFAULT_OBS_SCENES.content)
+    client.streamActive = true
+    const result = await playing
+    expect(result.outcome).toBe('interrupted')
+    expect(result.outcome).not.toBe('completed')
+    expect(result.error).toMatch(/streaming became ON/i)
+    expect(result.holdingRestored).toBe(true)
+    expect(client.programScene).toBe(DEFAULT_OBS_SCENES.holding)
+    expect(client.inputSettings[DEFAULT_OBS_SOURCES.video]?.local_file).toBe('')
   })
 
   it('deletes staged media only after Holding is restored', async () => {

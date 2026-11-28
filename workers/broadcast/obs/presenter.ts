@@ -18,6 +18,14 @@ import { blankImageSettings, blankMediaSettings, imageFileSettings, mediaFileSet
 /** Brief pause so OBS releases Windows file handles after STOP / path clear. */
 const FILE_LOCK_SETTLE_MS = 150
 
+/**
+ * How often mid-playback checks GetStreamStatus / GetRecordStatus.
+ * Worst-case detection lag is one interval after OBS reports outputActive.
+ */
+export const OBS_OUTPUT_IDLE_POLL_MS = 250
+
+const OUTPUTS_ACTIVE_ERROR = 'ObsOutputsActiveError'
+
 export type ObsPresentResult =
   | { outcome: 'completed'; error: null; holdingRestored: boolean }
   | { outcome: Exclude<PlayOutcome, 'completed'>; error: string | null; holdingRestored: boolean }
@@ -50,24 +58,6 @@ function abortOutcome(reason: unknown): Exclude<PlayOutcome, 'completed'> {
     return reason
   }
   return 'interrupted'
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-      return
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 export class ObsPresenter {
@@ -211,6 +201,32 @@ export class ObsPresenter {
     const record = await this.client.call('GetRecordStatus')
     if (record.outputActive) {
       throw new Error(`OBS recording is ON (${reason}). Turn recording OFF before the WrittenBoard OBS worker may claim.`)
+    }
+  }
+
+  /**
+   * Mid-playback / post-presentation check. Does not start or stop OBS outputs.
+   * Throws ObsOutputsActiveError so present() interrupts without completing.
+   */
+  private async throwIfOutputsActive(reason: string): Promise<void> {
+    this.requireConnected()
+    const stream = await this.client.call('GetStreamStatus')
+    if (stream.outputActive) {
+      throw Object.assign(
+        new Error(
+          `OBS streaming became ON during playback (${reason}). Hiding content and refusing completion.`,
+        ),
+        { name: OUTPUTS_ACTIVE_ERROR },
+      )
+    }
+    const record = await this.client.call('GetRecordStatus')
+    if (record.outputActive) {
+      throw Object.assign(
+        new Error(
+          `OBS recording became ON during playback (${reason}). Hiding content and refusing completion.`,
+        ),
+        { name: OUTPUTS_ACTIVE_ERROR },
+      )
     }
   }
 
@@ -407,6 +423,9 @@ export class ObsPresenter {
         return finishAbort('failed', 'OBS disconnected before presentation completed')
       }
 
+      // Close the race between wait end and Holding restore.
+      await this.throwIfOutputsActive('post-presentation')
+
       const holding = await this.attemptHolding('completed')
       holdingRestored = holding.restored
       await this.safeCleanupFiles(cleanupPaths, holding.restored)
@@ -425,6 +444,10 @@ export class ObsPresenter {
       if (signal.aborted) return finishAbort(abortOutcome(signal.reason), null)
       const message = (err as Error).message || 'OBS presentation failed'
       this.lastError = message
+      // Mid-playback stream/record → interrupt (requeue), hide content, never completed.
+      if ((err as Error).name === OUTPUTS_ACTIVE_ERROR) {
+        return finishAbort('interrupted', message.slice(0, 500))
+      }
       this.invalidatePlayback()
       const holding = await this.attemptHolding('failed')
       holdingRestored = holding.restored
@@ -487,17 +510,81 @@ export class ObsPresenter {
 
   private waitForPresentation(media: ObsPreparedMedia, token: number, signal: AbortSignal): Promise<void> {
     if (media.kind === 'text' || media.kind === 'image') {
-      return sleep(media.holdMs, signal).then(() => {
-        if (!this.isCurrentGeneration(token)) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
-      })
+      return this.waitHoldWithOutputGuard(media.holdMs, token, signal)
     }
     return this.waitForVideoEnd(media.maxMs, token, signal)
+  }
+
+  /**
+   * Hold timer for text/image with mid-playback stream/record detection.
+   * Detection lag is up to OBS_OUTPUT_IDLE_POLL_MS after outputActive flips true.
+   */
+  private waitHoldWithOutputGuard(holdMs: number, token: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let checking = false
+      let wantFinal = false
+      const deadline = Date.now() + holdMs
+
+      const cleanup = () => {
+        clearInterval(pollTimer)
+        clearTimeout(deadlineTimer)
+        signal.removeEventListener('abort', onAbort)
+      }
+
+      const settleOk = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+
+      const settleErr = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      const abortErr = () => settleErr(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      const onAbort = () => abortErr()
+
+      const tick = () => {
+        if (settled) return
+        if (!this.isCurrentGeneration(token) || signal.aborted) {
+          abortErr()
+          return
+        }
+        if (checking) return
+        checking = true
+        this.throwIfOutputsActive('mid-playback')
+          .then(() => {
+            checking = false
+            if (settled) return
+            if (wantFinal || Date.now() >= deadline) settleOk()
+          })
+          .catch((err) => {
+            checking = false
+            settleErr(err instanceof Error ? err : new Error(String(err)))
+          })
+      }
+
+      signal.addEventListener('abort', onAbort, { once: true })
+      const pollTimer = setInterval(tick, OBS_OUTPUT_IDLE_POLL_MS)
+      const deadlineTimer = setTimeout(() => {
+        wantFinal = true
+        tick()
+      }, Math.max(0, holdMs))
+      tick()
+      if (signal.aborted) onAbort()
+    })
   }
 
   private waitForVideoEnd(maxMs: number, token: number, signal: AbortSignal): Promise<void> {
     const sources = this.sourceNames()
     return new Promise((resolve, reject) => {
       let settled = false
+      let checking = false
       const hardenMs = Math.min(maxMs, this.cfg.maxVideoSeconds * 1000)
 
       const cleanup = () => {
@@ -539,22 +626,35 @@ export class ObsPresenter {
       // Hard cap even when MediaInputPlaybackEnded is missing.
       const hardTimer = setTimeout(() => settleOk(), hardenMs)
 
-      // Poll for ENDED/ERROR as a backup to the event.
+      // Poll media state and mid-playback stream/record (same interval).
       const pollTimer = setInterval(() => {
         if (!this.isCurrentGeneration(token)) {
           settleErr(Object.assign(new Error('aborted'), { name: 'AbortError' }))
           return
         }
-        this.client.call('GetMediaInputStatus', { inputName: sources.video }).then((status) => {
-          if (status.mediaState === ObsMediaState.ERROR) {
-            settleErr(new Error('OBS media input entered OBS_MEDIA_STATE_ERROR during playback'))
-          } else if (status.mediaState === ObsMediaState.ENDED || status.mediaState === ObsMediaState.STOPPED) {
-            settleOk()
-          }
-        }).catch(() => {
-          // ignore transient poll errors; hard timer still applies
-        })
-      }, 250)
+        if (checking) return
+        checking = true
+        this.throwIfOutputsActive('mid-playback')
+          .then(() => this.client.call('GetMediaInputStatus', { inputName: sources.video }))
+          .then((status) => {
+            checking = false
+            if (settled) return
+            if (status.mediaState === ObsMediaState.ERROR) {
+              settleErr(new Error('OBS media input entered OBS_MEDIA_STATE_ERROR during playback'))
+            } else if (status.mediaState === ObsMediaState.ENDED || status.mediaState === ObsMediaState.STOPPED) {
+              settleOk()
+            }
+          })
+          .catch((err) => {
+            checking = false
+            if (settled) return
+            if ((err as Error)?.name === OUTPUTS_ACTIVE_ERROR) {
+              settleErr(err instanceof Error ? err : new Error(String(err)))
+              return
+            }
+            // ignore transient media poll errors; hard timer still applies
+          })
+      }, OBS_OUTPUT_IDLE_POLL_MS)
 
       if (signal.aborted) onAbort()
     })
