@@ -76,13 +76,15 @@ export function gateRecordCompletion(
 }
 
 /**
- * RTMP must not claim a queue item while the encoder process is down.
- * Claiming would burn an attempt on frames that cannot be delivered.
- * `encoderUp === null` means this mode has no encoder gate (dry-run / obs).
+ * RTMP must not claim a queue item while the encoder is down, recovering, or not
+ * yet claim-ready (accepted holding frames + advancing progress). Claiming would
+ * burn an attempt on frames that cannot be delivered.
+ * `encoderReady === null` means this mode has no encoder gate (dry-run / obs).
+ * Pass EncoderSink.readyForClaims for RTMP (not merely isUp).
  * Record mode stops the worker instead of waiting, so it is not blocked here.
  */
-export function claimBlockedByEncoder(mode: string, encoderUp: boolean | null): boolean {
-  return mode === 'rtmp' && encoderUp === false
+export function claimBlockedByEncoder(mode: string, encoderReady: boolean | null): boolean {
+  return mode === 'rtmp' && encoderReady === false
 }
 
 /**

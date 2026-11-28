@@ -23,6 +23,13 @@ export interface FrameSource {
   stop(): void
   /** Set when the source ended because of an error rather than reaching its end. */
   readonly error: Error | null
+  /**
+   * Optional. When false, nextFrame() would only return an underrun hold (repeat
+   * of the last decoded frame) rather than a new frame or EOF null.
+   * RTMP realtime pacing waits instead of encoding that pad. Record catch-up
+   * ignores this and may still emit underrun holds.
+   */
+  hasDecodableFrame?(): boolean
 }
 
 export const BACKGROUND = '0x0b1020'
@@ -70,7 +77,11 @@ export class StillSource implements FrameSource {
 const LOW_WATER = 8
 const HIGH_WATER = 30
 
-/** Streams decoded video frames; repeats the last frame on a decoder underrun. */
+/**
+ * Streams decoded video frames.
+ * nextFrame() may repeat the last frame on decoder underrun (record/catch-up).
+ * hasDecodableFrame() lets RTMP realtime pacing wait instead of encoding that pad.
+ */
 export class VideoSource implements FrameSource {
   error: Error | null = null
   emitted = 0
@@ -80,6 +91,11 @@ export class VideoSource implements FrameSource {
   private paused = false
 
   private constructor(private readonly child: ChildProcess) {}
+
+  /** True when nextFrame() will return a queued frame or EOF null (not an underrun hold). */
+  hasDecodableFrame(): boolean {
+    return this.queue.length > 0 || this.ended
+  }
 
   static start(cfg: WorkerConfig, file: string, demuxer: string, signal: AbortSignal): Promise<VideoSource> {
     const args = [

@@ -26,7 +26,7 @@
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { promises as fs } from 'node:fs'
-import { loadConfig, redactSecrets, type WorkerConfig } from './broadcast/config'
+import { loadConfig, redactSecrets, secretsFromEnv, type WorkerConfig } from './broadcast/config'
 import { workerHealthHttp, type WorkerHealthInput } from './broadcast/health'
 import { assertWorkerMayStart } from '../lib/ops/safeguards'
 
@@ -41,6 +41,13 @@ import { createObsClient, type ObsClient } from './broadcast/obs/client'
 import { ObsPresenter } from './broadcast/obs/presenter'
 
 const log = (msg: string) => console.log(`[broadcast ${new Date().toISOString()}] ${msg}`)
+
+/** Active redact list: env-derived until loadConfig succeeds, then cfg.redact. */
+let logRedact: string[] = secretsFromEnv()
+
+function safeLog(msg: string) {
+  log(redactSecrets(msg, logRedact))
+}
 
 const state = {
   phase: 'starting' as string,
@@ -57,7 +64,7 @@ function requestStop(reason: string, exitCode = 0) {
   if (stopController.signal.aborted) return
   state.stopReason = reason
   process.exitCode = exitCode
-  log(`stopping: ${redactSecrets(reason, [])}`)
+  safeLog(`stopping: ${reason}`)
   stopController.abort(reason)
 }
 
@@ -148,7 +155,11 @@ async function runCompositorLoop(
   const slate = cfg.mode === 'dry-run' ? EMPTY_FRAME : await renderSlateFrame(cfg)
   const encoder = cfg.mode === 'dry-run' ? null : new EncoderSink(cfg, (m) => log(redactSecrets(m, cfg.redact)))
   const sink: FrameSink = encoder ?? new NullSink()
-  const compositor = new Compositor(cfg.fps, sink, slate)
+  // RTMP: absolute-deadline realtime pacing (≤1 frame/wake, yield when behind,
+  // defer on stdin headroom) — no timeline rebase, no sync bursts. Record keeps catch-up.
+  const compositor = new Compositor(cfg.fps, sink, slate, {
+    pacing: cfg.mode === 'rtmp' ? 'realtime' : 'catch-up',
+  })
   if (encoder) await encoder.start()
   compositor.start()
 
@@ -156,7 +167,10 @@ async function runCompositorLoop(
   let lastType: string | undefined
   while (!stopController.signal.aborted) {
     try {
-      state.encoderUp = encoder ? encoder.isUp : null
+      // RTMP: readyForClaims requires accepted holding frames + advancing progress.
+      // Record: readyForClaims === isUp. null when this mode has no encoder gate.
+      const encoderReady = encoder ? encoder.readyForClaims : null
+      state.encoderUp = encoderReady
       if (cfg.mode === 'record' && encoder && !encoder.isUp) {
         state.encoderUp = false
         requestStop(
@@ -173,7 +187,7 @@ async function runCompositorLoop(
         await sleep(cfg.pollMs)
         continue
       }
-      if (claimBlockedByEncoder(cfg.mode, encoder ? encoder.isUp : null)) {
+      if (claimBlockedByEncoder(cfg.mode, encoderReady)) {
         if (state.phase !== 'encoder-down') {
           log('encoder down; holding claims until ffmpeg is accepting frames again')
         }
@@ -372,7 +386,7 @@ async function runObsLoop(
   const shutdownHolding = await presenter.shutdown()
   state.holdingRestored = shutdownHolding.restored
   if (!shutdownHolding.restored) {
-    log(`shutdown: Holding not confirmed (${shutdownHolding.reason || 'unknown'})`)
+    safeLog(`shutdown: Holding not confirmed (${shutdownHolding.reason || 'unknown'})`)
   }
   try { await client.disconnect() } catch { /* ignore */ }
   state.obsConnected = false
@@ -383,6 +397,7 @@ async function runObsLoop(
 
 async function main() {
   const cfg = loadConfig()
+  logRedact = cfg.redact.length ? cfg.redact : secretsFromEnv()
   assertWorkerMayStart(process.env, cfg.mode)
   log(`starting in ${cfg.mode} mode as ${cfg.workerId}`)
   const admin = await import('../lib/firebase/admin')
@@ -415,7 +430,7 @@ async function main() {
   let announced = false
   while (!stopController.signal.aborted) {
     const result = await lease.acquire().catch((err) => {
-      log(`lease acquire failed: ${(err as Error).message}`)
+      safeLog(`lease acquire failed: ${(err as Error).message}`)
       return { acquired: false, holder: undefined }
     })
     if (result.acquired) break
@@ -446,7 +461,9 @@ async function main() {
 main().then(
   () => process.exit(),
   (err) => {
-    log(`fatal: ${redactSecrets((err as Error).message, [])}`)
+    // Prefer active list (post-config); fall back to env so early loadConfig failures still redact.
+    const secrets = logRedact.length ? logRedact : secretsFromEnv()
+    log(`fatal: ${redactSecrets((err as Error).message, secrets)}`)
     process.exit(1)
   },
 )

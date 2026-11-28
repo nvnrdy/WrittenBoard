@@ -164,6 +164,16 @@ export function loadConfig(env: Env = process.env): WorkerConfig {
   }
 }
 
+/** Secrets that must never appear in worker logs (exact substring match). */
+export function secretsFromEnv(env: Env = process.env): string[] {
+  const out: string[] = []
+  const streamKey = env.YOUTUBE_STREAM_KEY || ''
+  const obsPassword = env.OBS_WEBSOCKET_PASSWORD || ''
+  if (streamKey) out.push(streamKey)
+  if (obsPassword) out.push(obsPassword)
+  return out
+}
+
 export function redactSecrets(text: string, secrets: string[]) {
   let out = text
   for (const secret of secrets) {

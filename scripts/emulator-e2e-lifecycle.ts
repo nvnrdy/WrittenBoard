@@ -96,6 +96,7 @@ class ScriptedSink implements FrameSink {
   generationHealthy(generation: number) {
     return this.live && this.up && generation === this.generation
   }
+  hasEncodeHeadroom() { return true }
   write(frame: Buffer): FrameWriteResult {
     if (!frame.equals(ITEM_FRAME)) {
       return this.up

@@ -16,6 +16,12 @@ import { StillSource, type FrameSource } from '../workers/broadcast/frames'
 import {
   Compositor,
   EncoderSink,
+  RTMP_ENCODER_EXIT_CONFIRM_MS,
+  RTMP_ENCODER_MAX_CONSECUTIVE_RESTARTS,
+  RTMP_ENCODER_READY_ACCEPTED_FRAMES,
+  RTMP_ENCODER_READY_TIMEOUT_MS,
+  RTMP_HEADROOM_STALL_MS,
+  RTMP_HEADROOM_WAIT_MS,
   type FrameSink,
   type FrameWriteResult,
   type PacedClock,
@@ -68,7 +74,7 @@ function manualClock() {
   return clock
 }
 
-function fakeChild() {
+function fakeChild(opts?: { closeDelayMs?: number; clock?: { schedule: PacedClock['schedule'] } }) {
   const stdin = new PassThrough()
   stdin.resume()
   const stderr = new PassThrough()
@@ -80,6 +86,7 @@ function fakeChild() {
     exitCode: number | null
     killed: boolean
     kill: (signal?: NodeJS.Signals) => boolean
+    forceClose: (code?: number | null) => void
   }
   const close = (code: number | null) => {
     if (state.closed) return
@@ -93,12 +100,26 @@ function fakeChild() {
   child.stderr = stderr
   Object.defineProperty(child, 'exitCode', { get: () => state.exitCode })
   Object.defineProperty(child, 'killed', { get: () => state.killed })
+  child.forceClose = (code = 1) => close(code)
   child.kill = () => {
     state.killed = true
-    close(1)
+    const delay = opts?.closeDelayMs ?? 0
+    if (delay > 0 && opts?.clock) {
+      opts.clock.schedule(() => close(1), delay)
+    } else {
+      close(1)
+    }
     return true
   }
   return child
+}
+
+function feedReady(sink: EncoderSink, child: ReturnType<typeof fakeChild>) {
+  for (let n = 0; n < RTMP_ENCODER_READY_ACCEPTED_FRAMES; n++) {
+    sink.write(Buffer.alloc(32, 1))
+  }
+  child.stdout.write('frame=1\nfps=30\nspeed=1.0x\nout_time_ms=0\nprogress=continue\n')
+  child.stdout.write('frame=30\nfps=30\nspeed=1.0x\nout_time_ms=500000\nprogress=continue\n')
 }
 
 class ScriptedSink implements FrameSink {
@@ -112,6 +133,7 @@ class ScriptedSink implements FrameSink {
   generationHealthy(generation: number) {
     return this.live && this.up && generation === this.generation
   }
+  hasEncodeHeadroom() { return true }
   write(frame: Buffer): FrameWriteResult {
     this.frames++
     if (!frame.equals(itemFrame)) {
@@ -343,7 +365,8 @@ describe('encoder reconnect generations', () => {
     expect(sink.generation).not.toBe(firstGen)
     expect(sink.isUp).toBe(true)
     children[0].emit('close', 1)
-    clock.advance(60_000)
+    // Do not advance into readiness-timeout territory; stale close alone must not respawn.
+    clock.advance(1)
     expect(spawns).toBe(2)
     expect(sink.isUp).toBe(true)
     expect(sink.generationHealthy(firstGen)).toBe(false)
@@ -390,7 +413,7 @@ describe('encoder reconnect generations', () => {
     await sink.stop()
   })
 
-  it('caps reconnect backoff and resets it after a long-lived process', async () => {
+  it('applies exponential backoff within the consecutive restart budget then fails closed', async () => {
     const clock = manualClock()
     const children: ReturnType<typeof fakeChild>[] = []
     const sink = new EncoderSink(cfg(), log, {
@@ -402,16 +425,47 @@ describe('encoder reconnect generations', () => {
       },
     })
     await sink.start()
-    for (let i = 0; i < 8; i++) {
+    const restartDelays: number[] = []
+    for (let i = 0; i < 5; i++) {
       children[children.length - 1].emit('close', 1)
-      const delay = clock.delays[clock.delays.length - 1]
-      expect(delay).toBeLessThanOrEqual(30_000)
-      clock.advance(delay)
+      restartDelays.push(clock.delays[clock.delays.length - 1]!)
+      clock.advance(restartDelays[i]!)
     }
-    expect(Math.max(...clock.delays)).toBe(30_000)
-
-    clock.advance(61_000)
+    expect(restartDelays).toEqual([1000, 2000, 4000, 8000, 16_000])
+    const spawnsAfterBudget = children.length
     children[children.length - 1].emit('close', 1)
+    expect(sink.lastError?.message || '').toMatch(/restart budget exhausted/i)
+    expect(sink.readyForClaims).toBe(false)
+    clock.advance(60_000)
+    expect(children.length).toBe(spawnsAfterBudget)
+    await sink.stop()
+  })
+
+  it('resets consecutive restart count only after verified healthy window', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        const child = fakeChild()
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    children[0].emit('close', 1)
+    clock.advance(1000)
+    expect(sink.consecutiveRestartCount).toBe(1)
+    // Process uptime alone (below readiness timeout) must not reset the counter.
+    clock.advance(RTMP_ENCODER_READY_TIMEOUT_MS - 1)
+    expect(sink.consecutiveRestartCount).toBe(1)
+    expect(sink.readyForClaims).toBe(false)
+    feedReady(sink, children[1])
+    expect(sink.readyForClaims).toBe(true)
+    clock.advance(60_000)
+    expect(sink.consecutiveRestartCount).toBe(0)
+    // Backoff floor resets after a long-lived healthy generation.
+    children[1].emit('close', 1)
     expect(clock.delays[clock.delays.length - 1]).toBe(1000)
     await sink.stop()
   })
@@ -465,6 +519,273 @@ describe('encoder reconnect generations', () => {
     c.step(); c.step(); c.step()
     await expect(second).resolves.toBe('ended')
     expect(c.deliveryReport()).toMatchObject({ status: 'proven', generation: sink.generation })
+    await sink.stop()
+  })
+})
+
+describe('rtmp encoder recovery (wedge / readiness)', () => {
+  const logs: string[] = []
+  const log = (m: string) => { logs.push(m) }
+  let workDir = ''
+  afterEach(() => { logs.length = 0 })
+  function cfg() {
+    workDir = workDir || mkdtempSync(path.join(tmpdir(), 'wb-rtmp-'))
+    return rtmpConfig(workDir)
+  }
+
+  it('active headroom stall fails the item and requests one recovery', async () => {
+    const fxNow = { t: 0 }
+    const timers: Array<{ due: number; cb: () => void }> = []
+    const clock: PacedClock = {
+      now: () => fxNow.t,
+      schedule: (cb, ms) => {
+        const entry = { due: fxNow.t + ms, cb }
+        timers.push(entry)
+        return () => {
+          const i = timers.indexOf(entry)
+          if (i >= 0) timers.splice(i, 1)
+        }
+      },
+    }
+    let restarts = 0
+    let nextCalls = 0
+    const sink: FrameSink = {
+      isUp: true,
+      generation: 1,
+      generationHealthy: () => true,
+      hasEncodeHeadroom: () => false,
+      requestRestart: () => { restarts++ },
+      write: () => ({ accepted: false, generation: 1, reason: 'backpressure' }),
+    }
+    const source: FrameSource = {
+      error: null,
+      nextFrame: () => {
+        nextCalls++
+        return Buffer.from('x')
+      },
+      stop: () => undefined,
+    }
+    const c = new Compositor(10, sink, slate, { pacing: 'realtime', clock })
+    const done = c.play(source, new AbortController().signal)
+    c.start()
+    fxNow.t = 100
+    for (const t of [...timers]) if (t.due <= fxNow.t) { timers.splice(timers.indexOf(t), 1); t.cb() }
+    fxNow.t = 100 + RTMP_HEADROOM_STALL_MS
+    for (const t of [...timers]) if (t.due <= fxNow.t) { timers.splice(timers.indexOf(t), 1); t.cb() }
+    await expect(done).resolves.toBe('undelivered')
+    expect(nextCalls).toBe(0)
+    expect(restarts).toBe(1)
+    expect(c.deliveryReport().status).toBe('unproven')
+    c.stop()
+  })
+
+  it('temporary backpressure does not request recovery', () => {
+    const fxNow = { t: 0 }
+    const timers: Array<{ due: number; cb: () => void }> = []
+    const clock: PacedClock = {
+      now: () => fxNow.t,
+      schedule: (cb, ms) => {
+        const entry = { due: fxNow.t + ms, cb }
+        timers.push(entry)
+        return () => {
+          const i = timers.indexOf(entry)
+          if (i >= 0) timers.splice(i, 1)
+        }
+      },
+    }
+    let headroom = false
+    let restarts = 0
+    const sink: FrameSink = {
+      isUp: true,
+      generation: 1,
+      generationHealthy: () => true,
+      hasEncodeHeadroom: () => headroom,
+      requestRestart: () => { restarts++ },
+      write: () => ({ accepted: true, generation: 1 }),
+    }
+    const c = new Compositor(10, sink, slate, { pacing: 'realtime', clock })
+    void c.play(new StillSource(Buffer.from('a'), 2), new AbortController().signal)
+    c.start()
+    fxNow.t = 100
+    for (const t of [...timers]) if (t.due <= fxNow.t) { timers.splice(timers.indexOf(t), 1); t.cb() }
+    // Well under stall timeout.
+    for (let n = 0; n < 20; n++) {
+      fxNow.t += RTMP_HEADROOM_WAIT_MS
+      for (const t of [...timers]) if (t.due <= fxNow.t) { timers.splice(timers.indexOf(t), 1); t.cb() }
+    }
+    expect(restarts).toBe(0)
+    headroom = true
+    fxNow.t += RTMP_HEADROOM_WAIT_MS
+    for (const t of [...timers]) if (t.due <= fxNow.t) { timers.splice(timers.indexOf(t), 1); t.cb() }
+    expect(restarts).toBe(0)
+    c.stop()
+  })
+
+  it('waits for confirmed exit before spawning and never overlaps processes', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    let spawns = 0
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        spawns++
+        const child = fakeChild({ closeDelayMs: 50, clock })
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    expect(spawns).toBe(1)
+    sink.requestRestart('stdin headroom stalled')
+    expect(sink.isUp).toBe(false)
+    expect(claimBlockedByEncoder('rtmp', sink.readyForClaims)).toBe(true)
+    // Kill scheduled close at +50ms; must not spawn while still alive.
+    clock.advance(49)
+    expect(spawns).toBe(1)
+    clock.advance(1) // confirmed close
+    clock.advance(1000) // backoff
+    expect(spawns).toBe(2)
+    expect(children[0].exitCode).not.toBeNull()
+    await sink.stop()
+  })
+
+  it('enters fatal state when termination is not confirmed', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    let spawns = 0
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        spawns++
+        // Never closes on kill.
+        const child = fakeChild({ closeDelayMs: 60_000, clock })
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    sink.requestRestart('wedge')
+    clock.advance(RTMP_ENCODER_EXIT_CONFIRM_MS)
+    expect(sink.lastError?.message || '').toMatch(/termination not confirmed/i)
+    expect(sink.readyForClaims).toBe(false)
+    clock.advance(60_000)
+    expect(spawns).toBe(1)
+    await sink.stop()
+  })
+
+  it('does not spawn again when stop runs during recovery backoff', async () => {
+    const clock = manualClock()
+    let spawns = 0
+    const children: ReturnType<typeof fakeChild>[] = []
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        spawns++
+        const child = fakeChild()
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    sink.requestRestart('wedge')
+    expect(spawns).toBe(1)
+    await sink.stop()
+    clock.advance(60_000)
+    expect(spawns).toBe(1)
+  })
+
+  it('blocks claims until accepted frames and advancing progress', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        const child = fakeChild()
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    expect(sink.isUp).toBe(true)
+    expect(sink.readyForClaims).toBe(false)
+    expect(claimBlockedByEncoder('rtmp', sink.readyForClaims)).toBe(true)
+    for (let n = 0; n < RTMP_ENCODER_READY_ACCEPTED_FRAMES; n++) sink.write(Buffer.alloc(8, 2))
+    expect(sink.readyForClaims).toBe(false) // progress not advanced yet
+    feedReady(sink, children[0])
+    // feedReady writes frames again + progress
+    expect(sink.readyForClaims).toBe(true)
+    expect(claimBlockedByEncoder('rtmp', sink.readyForClaims)).toBe(false)
+    await sink.stop()
+  })
+
+  it('bounds replacement readiness waiting with another recovery attempt', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    let spawns = 0
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        spawns++
+        const child = fakeChild()
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    expect(spawns).toBe(1)
+    clock.advance(RTMP_ENCODER_READY_TIMEOUT_MS)
+    // readiness timeout → requestRestart → kill → close → backoff
+    clock.advance(1000)
+    expect(spawns).toBe(2)
+    await sink.stop()
+  })
+
+  it('duplicate requestRestart while awaiting exit does not double-schedule', async () => {
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    let spawns = 0
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        spawns++
+        const child = fakeChild({ closeDelayMs: 30, clock })
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    sink.requestRestart('a')
+    sink.requestRestart('b')
+    sink.requestRestart('c')
+    clock.advance(30)
+    clock.advance(1000)
+    expect(spawns).toBe(2)
+    await sink.stop()
+  })
+
+  it('enforces five consecutive automatic restarts', async () => {
+    expect(RTMP_ENCODER_MAX_CONSECUTIVE_RESTARTS).toBe(5)
+    const clock = manualClock()
+    const children: ReturnType<typeof fakeChild>[] = []
+    const sink = new EncoderSink(cfg(), log, {
+      clock,
+      spawn: () => {
+        const child = fakeChild()
+        children.push(child)
+        return child as unknown as ReturnType<SpawnFn>
+      },
+    })
+    await sink.start()
+    for (let i = 0; i < 5; i++) {
+      children[children.length - 1].emit('close', 1)
+      clock.advance(clock.delays[clock.delays.length - 1]!)
+    }
+    expect(sink.consecutiveRestartCount).toBe(5)
+    const n = children.length
+    children[children.length - 1].emit('close', 1)
+    expect(sink.lastError?.message || '').toMatch(/restart budget exhausted/i)
+    clock.advance(60_000)
+    expect(children.length).toBe(n)
     await sink.stop()
   })
 })
