@@ -460,7 +460,7 @@ describe('grant', () => {
     const b = harness()
     b.adapter.setClaims = async () => { b.calls.push('setClaims') }
     expect(await b.run(live('grant'))).toBe(EXIT_INCOMPLETE)
-    expect(b.writes()).toEqual(['setClaims'])
+    expect(b.writes()).toEqual(['setClaims', 'revokeSessions'])
     expect(b.output()).not.toContain('SUCCESS')
   })
 
@@ -604,6 +604,212 @@ describe('safe output', () => {
     expect(out).toContain('unexpected staff claims')
     for (const leak of [UID, 'SECRET', 'example.com', 'note']) expect(out).not.toContain(leak)
     expect(maskUid('abcdef')).toBe('a***')
+  })
+})
+
+describe('moderator promotion', () => {
+  const promote = (...extra: string[]) => cmd('grant', '--promote-moderator', ...extra)
+  const promoteLive = (...extra: string[]) => live('grant', '--promote-moderator', ...extra)
+  const dual = { claims: { admin: true, moderator: true }, role: 'admin' }
+
+  it('dry run and missing confirmation never write', async () => {
+    const h = harness(modState)
+    expect(await h.run(promote())).toBe(EXIT_OK)
+    expect(h.output()).toContain('moderator promotion')
+    expect(h.output()).toContain('planned:    admin=true, moderator=true, profile=admin')
+    expect(await h.run(promote('--apply'))).toBe(EXIT_REFUSED)
+    expect(await h.run(promote('--apply', '--confirm-uid', OTHER, '--yes'))).toBe(EXIT_REFUSED)
+    expect(await h.run(promote('--apply', '--confirm-uid', UID))).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it('ignores environment variables that try to authorize promotion', async () => {
+    const h = harness(modState)
+    const env = stagingEnv({ WRITTENBOARD_CONFIRM_STAGING_ADMIN: 'YES', npm_config_promote_moderator: 'true', CI: 'true' })
+    expect(await h.run(promote(), { env })).toBe(EXIT_OK)
+    expect(await h.run(promote('--apply', '--confirm-uid', UID), { env })).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it('promotes a moderator, keeps moderator and other claims, and verifies the final state', async () => {
+    const h = harness({ claims: { moderator: true, beta: 'x' }, role: 'moderator' })
+    expect(await h.run(promoteLive())).toBe(EXIT_OK)
+    expect(h.state.account!.claims).toEqual({ moderator: true, beta: 'x', admin: true })
+    expect(h.state.profile!.role).toBe('admin')
+    expect(h.state.account!.tokensValidAfter).not.toBeNull()
+    expect(h.writes()).toEqual(['setClaims', 'setProfileRole', 'revokeSessions'])
+    expect(h.output()).toContain('[ok] verify final state')
+    expect(h.output()).toMatch(/SUCCESS.*sign in again/)
+  })
+
+  it('does not report success when final verification fails', async () => {
+    const h = harness(modState)
+    h.adapter.revokeSessions = async () => undefined
+    expect(await h.run(promoteLive())).toBe(EXIT_INCOMPLETE)
+    expect(h.output()).not.toContain('SUCCESS')
+  })
+
+  it('keeps the normal grant protection for moderator accounts', async () => {
+    for (const argv of [cmd('grant'), live('grant'), live('grant', '--recover')]) {
+      const h = harness(modState)
+      expect(await h.run(argv)).toBe(EXIT_REFUSED)
+      expect(h.writes()).toEqual([])
+    }
+  })
+
+  it.each([
+    ['visitor', {}],
+    ['visitor with moderator role', { role: 'moderator' }],
+    ['moderator claim false', { claims: { moderator: false }, role: 'moderator' }],
+    ['disabled moderator', { ...modState, disabled: true }],
+    ['missing profile', { claims: { moderator: true }, noProfile: true }],
+    ['moderator claim with user role', { claims: { moderator: true } }],
+    ['moderator role without claim', { role: 'moderator' }],
+    ['stale admin role', { claims: { moderator: true }, role: 'admin' }],
+    ['unexpected staff claim', { claims: { moderator: true, staff: true }, role: 'moderator' }],
+    ['odd admin claim', { claims: { moderator: true, admin: 'yes' }, role: 'moderator' }],
+    ['already promoted', dual],
+  ] as Array<[string, Parameters<typeof harness>[0]]>)('refuses %s', async (_label, init) => {
+    const h = harness(init)
+    expect(await h.run(promoteLive())).toBe(EXIT_REFUSED)
+    expect(await h.run(promote())).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it('refuses a profile owned by another uid', async () => {
+    const h = harness(modState)
+    h.state.profile!.uid = OTHER
+    expect(await h.run(promoteLive())).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it.each([cmd('inspect', '--promote-moderator'), cmd('revoke', '--promote-moderator'), live('revoke', '--promote-moderator')])(
+    'rejects the flag outside grant: %s %s %s',
+    async (...argv) => {
+      const h = harness(dual)
+      expect(await h.run(argv)).toBe(EXIT_REFUSED)
+      expect(h.createAdapter).not.toHaveBeenCalled()
+    },
+  )
+
+  it('detects account changes between inspection and mutation', async () => {
+    const h = harness(modState)
+    const prompt = async () => { h.state.profile!.role = 'user'; return 'YES' }
+    expect(await h.run(promote('--apply', '--confirm-uid', UID), { prompt })).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it.each([
+    [modState, promoteLive],
+    [{ claims: { admin: true, moderator: true }, role: 'moderator' }, () => promoteLive('--recover')],
+    [{}, () => live('grant')],
+    [{ claims: { admin: true }, role: 'user' }, () => live('grant', '--recover')],
+  ] as Array<[Parameters<typeof harness>[0], () => string[]]>)(
+    'attempts session revocation when profile synchronization fails (%#)',
+    async (init, argv) => {
+      const h = harness(init)
+      h.failing.add('setProfileRole')
+      expect(await h.run(argv())).toBe(EXIT_INCOMPLETE)
+      expect(h.writes()).toContain('revokeSessions')
+      expect(h.state.account!.tokensValidAfter).not.toBeNull()
+      expect(h.state.account!.claims.admin).toBe(true)
+      expect(h.output()).toContain('[failed] sync profile role')
+      expect(h.output()).toContain('session revocation: revoked')
+      expect(h.output()).not.toContain('SUCCESS')
+    },
+  )
+
+  it('revokes sessions when a grant claim write cannot be verified', async () => {
+    const h = harness(modState)
+    h.adapter.setClaims = async () => { h.calls.push('setClaims') }
+    expect(await h.run(promoteLive())).toBe(EXIT_INCOMPLETE)
+    expect(h.writes()).toEqual(['setClaims', 'revokeSessions'])
+    expect(h.output()).toContain('[not attempted] sync profile role')
+  })
+
+  it.each(['setProfileRole', 'revokeSessions'] as const)('recovers an interrupted promotion after %s fails', async (op) => {
+    const h = harness({ claims: { moderator: true, beta: 1 }, role: 'moderator' })
+    h.failing.add(op)
+    expect(await h.run(promoteLive())).toBe(EXIT_INCOMPLETE)
+    expect(h.state.account!.claims).toEqual({ moderator: true, beta: 1, admin: true })
+    expect(h.output()).toMatch(/\[failed\]/)
+    expect(h.output()).not.toContain('SUCCESS')
+
+    h.failing.clear()
+    h.calls.length = 0
+    expect(await h.run(promoteLive())).toBe(EXIT_REFUSED)
+    expect(await h.run(live('grant', '--recover'))).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+
+    expect(await h.run(promoteLive('--recover'))).toBe(EXIT_OK)
+    expect(h.writes()).not.toContain('setClaims')
+    expect(h.writes()).toContain('revokeSessions')
+    expect(h.state.account!.claims).toEqual({ moderator: true, beta: 1, admin: true })
+    expect(h.state.profile!.role).toBe('admin')
+  })
+
+  it('lets the confirmed promotion be retried when the claim write did not happen', async () => {
+    const h = harness(modState)
+    h.failing.add('setClaims')
+    expect(await h.run(promoteLive())).toBe(EXIT_INCOMPLETE)
+    h.failing.clear()
+    expect(await h.run(promoteLive('--recover'))).toBe(EXIT_REFUSED)
+    expect(await h.run(promoteLive())).toBe(EXIT_OK)
+    expect(h.state.profile!.role).toBe('admin')
+  })
+
+  it('never grants claims during recovery', async () => {
+    for (const init of [modState, {}, { claims: { admin: true }, role: 'admin' }]) {
+      const h = harness(init)
+      expect(await h.run(promoteLive('--recover'))).toBe(EXIT_REFUSED)
+      expect(h.writes()).toEqual([])
+    }
+    const h = harness({ claims: { admin: true, moderator: true }, role: 'user' })
+    expect(await h.run(promoteLive('--recover'))).toBe(EXIT_REFUSED)
+    expect(h.writes()).toEqual([])
+  })
+
+  it('revokes only admin from a dual-role account and restores the moderator role', async () => {
+    const h = harness({ claims: { admin: true, moderator: true, beta: 'x' }, role: 'admin' })
+    expect(await h.run(cmd('revoke'))).toBe(EXIT_OK)
+    expect(await h.run(live('revoke'))).toBe(EXIT_OK)
+    expect(h.state.account!.claims).toEqual({ moderator: true, beta: 'x' })
+    expect(h.state.profile!.role).toBe('moderator')
+    expect(h.writes()).toEqual(['setClaims', 'revokeSessions', 'setProfileRole'])
+  })
+
+  it.each(['yes', false, 1, null])('revokes admin and sessions when moderator is %j, without altering it', async (value) => {
+    const h = harness({ claims: { admin: true, moderator: value, beta: 'x' }, role: 'admin' })
+    expect(await h.run(live('revoke'))).toBe(EXIT_OK)
+    expect(h.state.account!.claims).toEqual({ moderator: value, beta: 'x' })
+    expect(h.state.profile!.role).toBe('user')
+    expect(h.writes()).toEqual(['setClaims', 'revokeSessions', 'setProfileRole'])
+  })
+
+  it('still revokes sessions when claim removal fails alongside a malformed moderator claim', async () => {
+    const h = harness({ claims: { admin: true, moderator: 'yes' }, role: 'admin' })
+    h.failing.add('setClaims')
+    expect(await h.run(live('revoke'))).toBe(EXIT_INCOMPLETE)
+    expect(h.writes()).toEqual(['setClaims', 'revokeSessions'])
+    expect(h.state.account!.claims.moderator).toBe('yes')
+  })
+
+  it('still protects a moderator-only account from revocation', async () => {
+    for (const argv of [live('revoke'), live('revoke', '--recover')]) {
+      const h = harness(modState)
+      expect(await h.run(argv)).toBe(EXIT_REFUSED)
+      expect(h.writes()).toEqual([])
+    }
+  })
+
+  it('leaves visitor grant and recovery unchanged', async () => {
+    const h = harness()
+    h.failing.add('setProfileRole')
+    expect(await h.run(live('grant'))).toBe(EXIT_INCOMPLETE)
+    h.failing.clear()
+    expect(await h.run(live('grant', '--recover'))).toBe(EXIT_OK)
+    expect(h.state.account!.claims).toEqual({ admin: true })
+    expect(h.state.profile!.role).toBe('admin')
   })
 })
 

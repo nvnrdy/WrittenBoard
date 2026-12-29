@@ -11,6 +11,8 @@
  * - Uses Application Default Credentials on a dedicated, named Admin app.
  * - Grant and revoke are dry-run unless --apply, a matching --confirm-uid, and
  *   --yes (or an interactive YES) are given. No environment variable authorizes writes.
+ * - Moderator-only accounts are protected. Promoting one requires the explicit
+ *   --promote-moderator flag and keeps moderator=true.
  * - Never creates Auth accounts or profiles. Never reads environment files itself.
  *
  * See docs/staging.md for the procedure, recovery steps, and limitations.
@@ -63,10 +65,11 @@ export type ManageAdminArgs = {
   confirmUid: string | null
   yes: boolean
   recover: boolean
+  promoteModerator: boolean
 }
 
 const VALUE_FLAGS = ['--action', '--uid', '--confirm-uid']
-const BOOL_FLAGS = ['--apply', '--dry-run', '--yes', '--recover']
+const BOOL_FLAGS = ['--apply', '--dry-run', '--yes', '--recover', '--promote-moderator']
 const UID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/
 
 export const USAGE = `Usage (staging only):
@@ -74,7 +77,8 @@ export const USAGE = `Usage (staging only):
   npm run staging:manage-admin -- --action grant --uid <UID>
   npm run staging:manage-admin -- --action revoke --uid <UID>
 Live change: add --apply --confirm-uid <UID> --yes (omit --yes to confirm interactively).
-Recovery after a partial failure: add --recover to the same grant or revoke command.`
+Recovery after a partial failure: add --recover to the same grant or revoke command.
+Moderator promotion: add --promote-moderator to a grant (and to its recovery).`
 
 function validateUid(flag: string, value: string): string {
   if (value.includes('@')) refuse(`${flag} must be a Firebase Auth UID. Email targeting is not supported.`)
@@ -133,10 +137,14 @@ export function parseManageAdminArgs(argv: string[]): ManageAdminArgs {
   const apply = flags.has('--apply')
   const yes = flags.has('--yes')
   const recover = flags.has('--recover')
+  const promoteModerator = flags.has('--promote-moderator')
   const rawConfirm = values.get('--confirm-uid')
 
   if (action === 'inspect' && (flags.size > 0 || rawConfirm !== undefined)) {
     refuse('inspect is read-only and accepts only --action and --uid.')
+  }
+  if (promoteModerator && action !== 'grant') {
+    refuse('--promote-moderator is only valid with --action grant.')
   }
   if (apply && flags.has('--dry-run')) refuse('--apply and --dry-run cannot be combined.')
   if (!apply && (yes || rawConfirm !== undefined)) {
@@ -150,7 +158,7 @@ export function parseManageAdminArgs(argv: string[]): ManageAdminArgs {
     if (confirmUid !== uid) refuse('--confirm-uid does not match --uid.')
   }
 
-  return { action, uid, apply, confirmUid, yes, recover }
+  return { action, uid, apply, confirmUid, yes, recover, promoteModerator }
 }
 
 // ---------------------------------------------------------------------------
@@ -615,12 +623,50 @@ function consistency(account: AuthAccount, profile: Profile | null): string {
 // ---------------------------------------------------------------------------
 
 type Plan = {
-  kind: 'grant' | 'grant-recovery' | 'revoke' | 'revoke-recovery'
+  kind: 'grant' | 'grant-recovery' | 'promote' | 'promote-recovery' | 'revoke' | 'revoke-recovery'
   account: AuthAccount
   /** undefined when the profile was deliberately not read before the security steps. */
   profile: Profile | null | undefined
   nextClaims: Claims
   nextRole: ProfileRole
+}
+
+/**
+ * Explicit promotion of a consistent moderator account. It adds admin=true only;
+ * moderator=true and every unrelated claim are kept.
+ */
+async function planModeratorPromotion(adapter: ReadAdapter, args: ManageAdminArgs, account: AuthAccount): Promise<Plan> {
+  const { claims } = account
+  if (account.disabled !== false) refuse('Refusing moderator promotion: the Auth account is disabled.')
+  if (claims.moderator !== true) {
+    refuse('Refusing moderator promotion: the account does not have moderator=true. Use a normal grant for a visitor account.')
+  }
+  if (hasUnexpectedStaffClaim(claims)) refuse('Refusing moderator promotion: the account has unexpected staff claims.')
+
+  if (args.recover) {
+    if (claims.admin !== true) {
+      refuse('Nothing to recover: admin=true is not set. Run the promotion without --recover.')
+    }
+  } else if (claims.admin === true) {
+    refuse('Refusing moderator promotion: admin=true is already set. To finish an interrupted promotion, rerun with --recover.')
+  } else if (!claimIsOff(claims, 'admin')) {
+    refuse('Refusing moderator promotion: the admin claim has an unexpected value.')
+  }
+
+  const profile = await adapter.getProfile(args.uid)
+  if (!profile) refuse('Refusing moderator promotion: no profile exists.')
+  if (profile.uid !== args.uid) refuse('Refusing moderator promotion: the profile uid does not match.')
+  const allowed = args.recover ? ['moderator', 'admin'] : ['moderator']
+  if (typeof profile.role !== 'string' || !allowed.includes(profile.role)) {
+    refuse(`Refusing moderator promotion: profile role ${roleStatus(profile)} is inconsistent with this operation.`)
+  }
+  return {
+    kind: args.recover ? 'promote-recovery' : 'promote',
+    account,
+    profile,
+    nextClaims: args.recover ? { ...claims } : { ...claims, admin: true },
+    nextRole: 'admin',
+  }
 }
 
 async function requireAccount(adapter: ReadAdapter, uid: string): Promise<AuthAccount> {
@@ -640,6 +686,8 @@ function withoutAdmin(claims: Claims): Claims {
 export async function planOperation(adapter: ReadAdapter, args: ManageAdminArgs, readProfile = true): Promise<Plan> {
   const account = await requireAccount(adapter, args.uid)
   const { claims } = account
+
+  if (args.action === 'grant' && args.promoteModerator) return planModeratorPromotion(adapter, args, account)
 
   if (args.action === 'grant') {
     if (account.disabled !== false) refuse('Refusing grant: the Auth account is disabled.')
@@ -749,12 +797,13 @@ const STEP_FINAL = 'verify final state'
 async function execute(adapter: AdminAdapter, plan: Plan, now: () => number) {
   const uid = plan.account.uid
   const isGrant = plan.kind === 'grant' || plan.kind === 'grant-recovery'
+    || plan.kind === 'promote' || plan.kind === 'promote-recovery'
   const ledger = new Ledger(isGrant
     ? [STEP_CLAIMS, STEP_VERIFY, STEP_PROFILE, STEP_SESSIONS, STEP_FINAL]
     : [STEP_CLAIMS, STEP_VERIFY, STEP_SESSIONS, STEP_PROFILE, STEP_FINAL])
 
   let claimsWritten = true
-  if (plan.kind === 'grant' || plan.kind === 'revoke') {
+  if (plan.kind === 'grant' || plan.kind === 'promote' || plan.kind === 'revoke') {
     claimsWritten = await ledger.run(STEP_CLAIMS, () => adapter.setClaims(uid, { ...plan.nextClaims }))
   } else {
     ledger.skip(STEP_CLAIMS, 'claims already in the target state')
@@ -781,7 +830,10 @@ async function execute(adapter: AdminAdapter, plan: Plan, now: () => number) {
     if (!profile) refuse('no profile exists and none will be created')
     if (isGrant) {
       if (profile.uid !== uid) refuse('profile uid does not match')
-      if (profile.role !== 'user' && !(plan.kind === 'grant-recovery' && profile.role === 'admin')) {
+      const promotion = plan.kind === 'promote' || plan.kind === 'promote-recovery'
+      const acceptable = [promotion ? 'moderator' : 'user']
+      if (plan.kind === 'grant-recovery' || plan.kind === 'promote-recovery') acceptable.push('admin')
+      if (typeof profile.role !== 'string' || !acceptable.includes(profile.role)) {
         refuse('profile role changed concurrently')
       }
     } else if (profile.uid !== undefined && profile.uid !== uid) {
@@ -797,7 +849,10 @@ async function execute(adapter: AdminAdapter, plan: Plan, now: () => number) {
 
   if (isGrant) {
     if (claimsVerified) {
+      // A failed profile update must not leave older sessions usable.
       await syncProfile()
+      await revokeSessions()
+    } else if (claimsWritten) {
       await revokeSessions()
     }
   } else {
@@ -885,7 +940,7 @@ export async function runManageAdmin(argv: string[], deps: Deps): Promise<number
 
     const mode = args.action === 'inspect' ? 'read-only' : args.apply ? 'APPLY' : 'DRY-RUN'
     deps.out(`project:    ${projectId}`)
-    deps.out(`action:     ${args.action}${args.recover ? ' (recovery)' : ''}`)
+    deps.out(`action:     ${args.action}${args.promoteModerator ? ' (moderator promotion)' : ''}${args.recover ? ' (recovery)' : ''}`)
     deps.out(`mode:       ${mode}`)
     deps.out(`uid:        ${maskUid(args.uid)}`)
 
@@ -927,8 +982,9 @@ export async function runManageAdmin(argv: string[], deps: Deps): Promise<number
     if (!result.ledger.complete) {
       deps.err(`INCOMPLETE: ${plan.kind} did not finish. Completed steps were kept and nothing was rolled back.`)
       deps.err(`Run --action inspect, then retry --action ${args.action} with --apply --confirm-uid <UID> --yes.`)
+      const keepFlag = args.promoteModerator ? ' Keep --promote-moderator.' : ''
       deps.err(args.action === 'grant'
-        ? 'Add --recover if admin is true. Omit --recover if admin is still absent.'
+        ? `Add --recover if admin is true. Omit --recover if admin is still absent.${keepFlag}`
         : 'Add --recover if admin is absent. Omit --recover if admin is still present.')
       return EXIT_INCOMPLETE
     }

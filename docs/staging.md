@@ -122,11 +122,53 @@ The outer `npm run` layer is separate. On Windows, `npm.cmd` is a batch file, an
 
 Grant requires an enabled account with no staff claims and an existing profile with `role: user`. It sets `admin=true`, keeps unrelated claims, verifies the result, sets `profiles.role` to `admin`, revokes sessions, and verifies the final state. It does not add `moderator`.
 
-Revoke also works on disabled accounts. It removes only the `admin` claim, verifies that, immediately revokes sessions, then sets `profiles.role` from the remaining claims (`moderator` if `moderator === true`, otherwise `user`) and verifies the final state. A missing or failing profile cannot stop session revocation. If claim removal fails, the utility still tries to revoke sessions.
+If the claim write cannot be verified, or the profile update fails, sessions are still revoked, because the account may already hold `admin`. The profile is not updated when the claims could not be verified. Each step is reported separately, the claims are never rolled back, and the command exits `2`. The same handling applies to grant recovery, promotion, and promotion recovery.
+
+Revoke also works on disabled accounts. It removes only the `admin` claim, verifies that, immediately revokes sessions, then sets `profiles.role` from the remaining claims (`moderator` if `moderator === true`, otherwise `user`) and verifies the final state. A missing or failing profile cannot stop session revocation. If claim removal or verification fails, the utility still tries to revoke sessions. A malformed `moderator` value never blocks revoke. It is left exactly as it is, and the profile role becomes `user` because only `moderator === true` counts.
 
 ### Moderator account protection
 
 Keep the existing moderator-only account separate. Grant refuses any account with a moderator claim or role, other staff-like claims, or an inconsistent profile. Revoke refuses accounts that have no `admin` claim. Revoke recovery refuses a moderator account unless its profile still has the leftover `admin` role from an interrupted revoke.
+
+The only exception is the explicit moderator promotion below.
+
+### Moderator promotion
+
+A normal grant gives `admin` to a visitor account. Moderator promotion instead adds `admin` to an existing moderator and keeps `moderator=true`, so the account stays a moderator. Promotion happens only when the grant includes `--promote-moderator`. Without that flag, a normal grant still refuses moderator accounts. The flag is rejected for inspect and revoke.
+
+Promotion requires an enabled account with `moderator === true`, no `admin` claim, no other staff-like claims, and an existing profile with `uid` matching and `role: moderator`. It sets `admin=true`, keeps `moderator=true` and every unrelated claim, verifies the claims, sets `profiles.role` to `admin`, revokes sessions, and verifies the final state.
+
+Dry run:
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action grant --uid <UID> --promote-moderator
+```
+
+Confirmed promotion:
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action grant --uid <UID> --promote-moderator --apply --confirm-uid <UID> --yes
+```
+
+The same dry-run default, `--apply`, matching `--confirm-uid`, and `--yes` or interactive `YES` rules apply. No environment variable can authorize a promotion.
+
+If a promotion is interrupted, inspect the account first:
+
+| Interrupted promotion | `admin` claim now | Next step |
+|---|---|---|
+| claim write did not happen | absent | rerun the confirmed promotion |
+| claim write happened | `true` | `grant --promote-moderator --recover` |
+| undo | `true` | `revoke`, which returns the account to moderator |
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action grant --uid <UID> --promote-moderator --recover --apply --confirm-uid <UID> --yes
+```
+
+Promotion recovery requires `admin=true` and `moderator=true` together and a profile role of `moderator` or `admin`. It never writes claims. It revokes sessions again and sets the profile role to `admin`. Recovery without `--promote-moderator` refuses a dual-role account. Promotion recovery trusts the current claims and profile, because the utility keeps no record of earlier runs.
+
+After promotion, the account must sign in again. The session revocation and stale-token limits below apply. Until it signs in again, older tokens carry `moderator` but not `admin`.
+
+To remove administrator privileges later, run the normal revoke. It removes only `admin`, keeps `moderator=true`, revokes sessions, and returns `profiles.role` to `moderator`. Auth and Firestore still share no transaction, so the concurrency limits below apply to promotion as well.
 
 ### Recovering from a partial failure
 
@@ -136,6 +178,8 @@ Exit code `0` means success, `1` means refused before any change, and `2` means 
 |---|---|---|
 | grant | `true` | `grant --recover`, or `revoke` to undo it |
 | grant | absent | rerun `grant` |
+| moderator promotion | `true` | `grant --promote-moderator --recover`, or `revoke` to undo it |
+| moderator promotion | absent | rerun the confirmed promotion |
 | revoke | absent | `revoke --recover` |
 | revoke | present | rerun `revoke` |
 
