@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { FieldValue } from 'firebase-admin/firestore'
 import { randomUUID } from 'node:crypto'
 import { db, getBucket } from '@/lib/firebase/admin'
-import { requireUser } from '@/lib/firebase/server-auth'
+import { isAdmin, requireUser } from '@/lib/firebase/server-auth'
 import { textSubmissionSchema } from '@/lib/validation'
 import { moderateText } from '@/lib/moderation/provider'
 import { guardUserRequest } from '@/lib/firebase/request-guards'
@@ -124,14 +124,16 @@ export async function POST(req: Request) {
     }
 
     // Reserve the daily slot BEFORE calling external moderation or touching media.
+    // Verified administrators skip quota reservation; pause still applies to everyone.
+    const quotaExempt = isAdmin(user)
+    let quotaReserved = false
     await db.runTransaction(async (tx) => {
-      const [rateSnap, settingsSnap] = await Promise.all([
-        tx.get(limitRef),
-        tx.get(db.collection('system').doc('settings')),
-      ])
+      const settingsSnap = await tx.get(db.collection('system').doc('settings'))
       if (settingsSnap.data()?.ugcPaused === true) {
         throw Object.assign(new Error('Submissions are temporarily paused'), { status: 503 })
       }
+      if (quotaExempt) return
+      const rateSnap = await tx.get(limitRef)
       const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
       const count = last > now - DAY ? Number(rateSnap.data()?.count || 0) : 0
       if (count >= 3) throw Object.assign(new Error('Daily submission limit reached'), { status: 429 })
@@ -141,6 +143,7 @@ export async function POST(req: Request) {
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true })
     })
+    quotaReserved = !quotaExempt
 
     try {
       if (type === 'text') {
@@ -277,18 +280,20 @@ export async function POST(req: Request) {
 
       return NextResponse.json({ ok: true, id, status: 'pending_moderation' }, { status: 201 })
     } catch (inner: any) {
-      // Roll back the reserved daily slot on failure after reservation.
-      try {
-        await db.runTransaction(async (tx) => {
-          const rateSnap = await tx.get(limitRef)
-          const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
-          const count = last > now - DAY ? Number(rateSnap.data()?.count || 0) : 0
-          tx.set(limitRef, {
-            count: Math.max(0, count - 1),
-            updatedAt: FieldValue.serverTimestamp(),
-          }, { merge: true })
-        })
-      } catch { /* best effort */ }
+      // Roll back the reserved daily slot only when this request reserved one.
+      if (quotaReserved) {
+        try {
+          await db.runTransaction(async (tx) => {
+            const rateSnap = await tx.get(limitRef)
+            const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
+            const count = last > now - DAY ? Number(rateSnap.data()?.count || 0) : 0
+            tx.set(limitRef, {
+              count: Math.max(0, count - 1),
+              updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true })
+          })
+        } catch { /* best effort */ }
+      }
       if (stagedPath) {
         try { await getBucket().file(stagedPath).delete({ ignoreNotFound: true }) } catch { /* best effort */ }
       }

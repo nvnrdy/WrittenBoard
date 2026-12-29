@@ -162,3 +162,8 @@ export async function requireUser(req: Request) {
 export function isModerator(user: DecodedIdToken) {
   return user.admin === true || user.moderator === true
 }
+
+/** Quota exemption uses the verified Admin custom claim only. */
+export function isAdmin(user: DecodedIdToken) {
+  return user.admin === true
+}

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { FieldValue } from 'firebase-admin/firestore'
 import { randomUUID } from 'node:crypto'
 import { db, getBucket } from '@/lib/firebase/admin'
-import { requireUser } from '@/lib/firebase/server-auth'
+import { isAdmin, requireUser } from '@/lib/firebase/server-auth'
 import { guardUserRequest } from '@/lib/firebase/request-guards'
 import {
   EMULATOR_UPLOAD_TRANSPORT,
@@ -56,14 +56,14 @@ export async function POST(req: Request) {
 
     const now = Date.now()
     const limitRef = db.collection('rate_limits').doc(user.uid)
+    const quotaExempt = isAdmin(user)
     await db.runTransaction(async (tx) => {
-      const [rateSnap, settingsSnap] = await Promise.all([
-        tx.get(limitRef),
-        tx.get(db.collection('system').doc('settings')),
-      ])
+      const settingsSnap = await tx.get(db.collection('system').doc('settings'))
       if (settingsSnap.data()?.ugcPaused === true) {
         throw Object.assign(new Error('Submissions are temporarily paused'), { status: 503 })
       }
+      if (quotaExempt) return
+      const rateSnap = await tx.get(limitRef)
       const last = rateSnap.data()?.windowStart?.toMillis?.() || 0
       const count = last > now - DAY ? Number(rateSnap.data()?.count || 0) : 0
       if (count >= 3) throw Object.assign(new Error('Daily submission limit reached'), { status: 429 })
@@ -78,9 +78,12 @@ export async function POST(req: Request) {
     })
     // The slot is held only while signing runs, so concurrent requests still see it.
     // A signing failure releases it; a URL that was actually returned keeps it.
-    uploadReserved = true
-    reservedUid = user.uid
-    reservedAt = now
+    // Administrators never reserve a preparation slot.
+    if (!quotaExempt) {
+      uploadReserved = true
+      reservedUid = user.uid
+      reservedAt = now
+    }
 
     const objectPath = pendingObjectPath(user.uid, randomUUID(), upload.extension)
     const expires = Date.now() + UPLOAD_URL_TTL_MS

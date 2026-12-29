@@ -249,6 +249,11 @@ describe('POST /api/reports', () => {
     expect(await blocked.json()).toMatchObject({ error: 'Report limit reached for today' })
     expect(fake.peek(limitPath(UID))).toMatchObject({ count: REPORTS_PER_DAY })
     expect(fake.all('reports')).toHaveLength(1)
+
+    h.actor = { uid: UID, admin: true }
+    const adminBlocked = await post({ submission_id: uuid(REPORTS_PER_DAY + 6), reason: 'spam' })
+    expect(adminBlocked.status).toBe(429)
+    expect(fake.peek(limitPath(UID))).toMatchObject({ count: REPORTS_PER_DAY })
   })
 
   it('resets the window after 24 hours', async () => {
