@@ -14,6 +14,7 @@
     "test:e2e": "npm run build && playwright test",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "staging:grant-moderator": "tsx scripts/with-staging-env.ts tsx scripts/staging-grant-moderator.ts",
+    "staging:manage-admin": "tsx scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts",
     "staging:worker:record": "tsx scripts/with-staging-env.ts tsx scripts/staging-run-record-worker.ts",
     "staging:worker:obs": "tsx scripts/staging-run-obs-worker.ts",
     "staging:worker:rtmp": "tsx scripts/staging-run-rtmp-worker.ts",

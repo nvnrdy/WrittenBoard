@@ -42,7 +42,7 @@ Isolation: the loader clears known Firebase/credential keys from the parent envi
 - Default Firebase CLI project is **demo**, not staging or production.
 - Any real deploy must pass `--project writtenboard-staging` or `--project staging` explicitly.
 - Runtime classification: non-`writtenboard` + no emulator hosts → `staging`; worker/cleanup also require `WRITTENBOARD_ENV=staging`.
-- `npm run admin:bootstrap` refuses every project except production `writtenboard`. Set staging staff claims in Console / Admin SDK for this project only.
+- `npm run admin:bootstrap` refuses every project except production `writtenboard`. Never use it for staging. The Firebase Console cannot edit custom claims. Use `npm run staging:manage-admin` for administrator claims (see [Staging administrator test account](#staging-administrator-test-account)) and `npm run staging:grant-moderator` for moderator claims.
 - `APP_CHECK_MODE` stays `off` in the staging templates until a site key is verified.
 - `CLEANUP_FORCE_DRY_RUN=1` in the staging App Hosting example; no confirm flags or private keys in yaml.
 - Production `apphosting.yaml` is unchanged.
@@ -56,9 +56,117 @@ Isolation: the loader clears known Firebase/credential keys from the parent envi
 4. Extend CORS for the staging browser origin, then apply to the staging bucket only:
    `gsutil cors set storage.cors.json gs://writtenboard-staging.firebasestorage.app`
 5. Set `ALLOWED_ORIGINS` in `.env.staging` to the staging https origin.
-6. Sign in a visitor account; set `admin` + `moderator` custom claims on the staff UID; sign out/in.
+6. Sign in a dedicated visitor test account, grant `admin` with `npm run staging:manage-admin` (see below), then sign in again.
 7. Provide Admin access via ADC or a key kept outside git (do not create keys from a task workspace).
 8. Only then: real signed upload / moderator preview tests. Leave App Check `off` until sign-in, submit, and report succeed with a site key.
+
+## Staging administrator test account
+
+`scripts/staging-manage-admin.ts` inspects, grants, and revokes the `admin` custom claim for one temporary test account on `writtenboard-staging`.
+
+**Do not use `npm run admin:bootstrap` or `scripts/bootstrap-admin.ts` for staging.** That command is production-only, loads `.env.local`, and refuses every project except `writtenboard`.
+
+This procedure was validated locally with mocked Firebase adapters and dummy child processes. That validation included no live Firebase, gcloud, or ADC calls.
+
+Authorization comes only from verified custom claims. `admin === true` also exempts the account from submission and upload-preparation quotas. `profiles.role` is a descriptive copy and grants nothing.
+
+### Procedure
+
+1. Register a dedicated test account on staging and sign in once so the app creates its visitor profile. Copy its UID from the Firebase Console Authentication user list. The utility never creates accounts or profiles.
+2. Make sure Application Default Credentials (ADC) are available for an identity that can manage Auth and Firestore on `writtenboard-staging`.
+3. Inspect the account, review a dry run, then apply the grant.
+4. Sign in again as the test account and run the test.
+5. When testing ends, review a revoke dry run, apply the revoke, and inspect the result.
+
+```bash
+npm run staging:manage-admin -- --action inspect --uid <UID>
+npm run staging:manage-admin -- --action grant --uid <UID>
+npm run staging:manage-admin -- --action revoke --uid <UID>
+```
+
+For live changes, use the direct Node form shown under [Confirmation](#confirmation).
+
+### Isolation and credentials
+
+The command runs through `scripts/with-staging-env.ts`. Before loading the Admin SDK it requires the exact staging project IDs, bucket, Auth domain, app ID, and `WRITTENBOARD_ENV=staging`. It rejects production and demo projects, emulator settings, conflicting project or credential settings, and production confirmation flags.
+
+It removes inline `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` from its own process and uses ADC on a separate Admin app. A staging inline key may stay in `.env.staging` for the website. If ADC is missing, rejected, or cannot authenticate, the command stops and tries no other credential.
+
+ADC requirements:
+
+- Use a local ADC file: a user login from `gcloud auth application-default login`, a `writtenboard-staging` service account, or impersonation of a `writtenboard-staging` service account. Compute metadata credentials, external accounts, and delegation chains are refused.
+- The identity needs permission to read and update Firebase Auth users and to read and update Firestore documents on `writtenboard-staging`.
+- Any `quota_project_id` in the ADC file must be `writtenboard-staging`. Otherwise the command refuses. The owner can fix that with `gcloud auth application-default set-quota-project writtenboard-staging`. The utility never changes Firebase CLI or gcloud settings.
+- The loader drops an ambient `GOOGLE_APPLICATION_CREDENTIALS`. To use a specific file, set that variable in `.env.staging`.
+- `CLOUDSDK_CONFIG` must be unset or empty. The Firestore client in the installed SDK ignores this variable and could load a different ADC file from the one the utility inspected. The utility therefore refuses any non-empty value, whether inherited from the shell or set in `.env.staging`, before it loads the Admin SDK or touches credentials. It does not change your environment or ADC configuration. Unset the variable yourself and use the default ADC location or `GOOGLE_APPLICATION_CREDENTIALS` in `.env.staging`.
+- A user login is not tied to one project. Requests are pinned to `writtenboard-staging`, but prefer an identity with no production access.
+
+### Confirmation
+
+Inspect is read-only. Grant and revoke are dry runs by default. A live change needs all of `--apply`, `--confirm-uid` with the same UID, and `--yes`:
+
+Run live changes from the repository root with Node and the local `tsx` CLI:
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action grant --uid <UID> --apply --confirm-uid <UID> --yes
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action revoke --uid <UID> --apply --confirm-uid <UID> --yes
+```
+
+In an interactive terminal you may omit `--yes` and type `YES` at the prompt. No environment variable can authorize a change. Each run takes one UID. Emails, lists, duplicate flags, and unknown flags are rejected. Output shows a masked UID and only the admin and moderator claim status.
+
+The staging loader starts its child without a shell and forwards each argument unchanged. It accepts only `next`, `tsx`, and `node`, runs the first two from the local `node_modules`, and refuses anything else.
+
+The outer `npm run` layer is separate. On Windows, `npm.cmd` is a batch file, and `cmd.exe` can expand `%VAR%` references in arguments before the loader receives them. `npm run` also starts package scripts through a shell. The direct Node form above avoids both layers, so prefer it for every `--apply` command. The shell you type into still parses the command line, so enter only the documented flags and a plain UID.
+
+### What grant and revoke do
+
+Grant requires an enabled account with no staff claims and an existing profile with `role: user`. It sets `admin=true`, keeps unrelated claims, verifies the result, sets `profiles.role` to `admin`, revokes sessions, and verifies the final state. It does not add `moderator`.
+
+Revoke also works on disabled accounts. It removes only the `admin` claim, verifies that, immediately revokes sessions, then sets `profiles.role` from the remaining claims (`moderator` if `moderator === true`, otherwise `user`) and verifies the final state. A missing or failing profile cannot stop session revocation. If claim removal fails, the utility still tries to revoke sessions.
+
+### Moderator account protection
+
+Keep the existing moderator-only account separate. Grant refuses any account with a moderator claim or role, other staff-like claims, or an inconsistent profile. Revoke refuses accounts that have no `admin` claim. Revoke recovery refuses a moderator account unless its profile still has the leftover `admin` role from an interrupted revoke.
+
+### Recovering from a partial failure
+
+Exit code `0` means success, `1` means refused before any change, and `2` means incomplete. An incomplete run lists each step as `ok`, `skipped`, `failed`, or `not attempted` and does not roll anything back. Run inspect first, then:
+
+| Interrupted action | `admin` claim now | Next step |
+|---|---|---|
+| grant | `true` | `grant --recover`, or `revoke` to undo it |
+| grant | absent | rerun `grant` |
+| revoke | absent | `revoke --recover` |
+| revoke | present | rerun `revoke` |
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action grant --recover --uid <UID> --apply --confirm-uid <UID> --yes
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-manage-admin.ts --action revoke --recover --uid <UID> --apply --confirm-uid <UID> --yes
+```
+
+Recovery leaves claims alone, revokes sessions again, and finishes profile synchronization. It cannot add a privilege. If session revocation fails during a revoke, the profile is left unchanged so the leftover role marks the account for recovery.
+
+Recovery risks:
+
+- The utility keeps no record of earlier runs and infers recovery state from current claims and the profile. Grant recovery accepts any enabled account that has `admin=true`, no moderator claim, and a `user` or `admin` profile.
+- Revoke recovery accepts any ordinary visitor, because a finished-looking profile does not prove sessions were revoked. A wrong UID signs that visitor out. Check the UID carefully.
+- For a moderator account, revoke recovery trusts a leftover `admin` profile role. Clients cannot write that field, but another Admin SDK tool could have left it behind.
+- If the profile no longer exists, revoke recovery keeps exiting `2` even though access and sessions are gone. Confirm that with inspect.
+- Interrupting the process can leave a partial change with no report. Inspect before doing anything else.
+
+### Sessions and fresh sign-in
+
+After every grant or revoke the test account must sign in again. Existing tokens keep their old claims until they are replaced.
+
+- The utility calls `revokeRefreshTokens`. WrittenBoard's server checks revocation on ID tokens and session cookies, so older sessions stop working there.
+- If a revoke removes the claim but fails to revoke sessions, older tokens keep `admin` on the server too: up to about one hour for an ID token and up to five days for a session cookie. Run revoke recovery promptly.
+- Client Firestore reads do not check revocation. Even after a successful revoke, an already issued ID token with `admin` can still read staff collections (profiles, submissions, the broadcast queue, reports, and audit logs) directly for up to about one hour. Disabling the account does not close that window either.
+- Revocation uses one-second precision and the operator machine's clock. A sign-in in the same second survives, and a skewed clock shifts the cutoff. Keep the clock synchronized.
+- A request already in progress can finish. Signed upload URLs issued earlier stay valid until they expire, up to 15 minutes.
+
+### Concurrency limits
+
+Auth and Firestore share no transaction, and `setCustomUserClaims` replaces the whole claim set. The utility re-reads state before writing, updates the profile in a transaction, and verifies the result, but another writer can still interleave. A claim written by another tool between the read and the write can be lost, and two overlapping runs can leave the profile out of step with the claims. Run one change at a time, do not run `staging:grant-moderator` on the same account concurrently, and inspect afterwards. A timed-out write may have been applied, so inspect before retrying.
 
 ## Local CLI reminder
 

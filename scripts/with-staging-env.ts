@@ -11,13 +11,17 @@
  * - Fail-closed: required staging settings must be present and non-empty;
  *   production project IDs, buckets, auth domains, and credential hints are rejected.
  *
+ * - Never uses a shell. Only `next`, `tsx`, and `node` are accepted. Each runs
+ *   as the current Node executable with an explicit argument array, so forwarded
+ *   arguments reach the child unchanged on every platform.
+ *
  * Usage:
  *   npx tsx scripts/with-staging-env.ts next dev
  *   npm run dev:staging
  */
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const STAGING_PROJECT = 'writtenboard-staging'
 export const STAGING_AUTH_DOMAIN = 'writtenboard-staging.firebaseapp.com'
@@ -204,6 +208,90 @@ export function prepareStagingProcessEnv(
   return child
 }
 
+export const SUPPORTED_STAGING_COMMANDS = ['next', 'tsx', 'node'] as const
+
+export type ResolvedStagingCommand = { file: string; args: string[] }
+
+function refuseCommand(reason: string): never {
+  throw new Error(`Refusing staging loader: ${reason}`)
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** Returns the JavaScript entry a package declares for `bin`, confined to that package. */
+function packageBinEntry(packageDir: string, bin: string): string {
+  let manifest: { name?: unknown; bin?: unknown }
+  try {
+    manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
+  } catch {
+    refuseCommand(`could not read the installed "${bin}" package.`)
+  }
+  if (!manifest || manifest.name !== bin) refuseCommand(`the installed package for "${bin}" has an unexpected name.`)
+  const declared = typeof manifest.bin === 'string'
+    ? manifest.bin
+    : manifest.bin && typeof manifest.bin === 'object'
+      ? (manifest.bin as Record<string, unknown>)[bin]
+      : undefined
+  if (typeof declared !== 'string' || !declared || isAbsolute(declared)) {
+    refuseCommand(`"${bin}" does not declare a usable entry point.`)
+  }
+  const entry = resolve(packageDir, declared)
+  const inside = relative(packageDir, entry)
+  if (!inside || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+    refuseCommand(`the "${bin}" entry point is outside its package.`)
+  }
+  if (/\.(cmd|bat|ps1|exe|com|sh)$/i.test(entry) || !isFile(entry)) {
+    refuseCommand(`the "${bin}" entry point is missing or is not a Node script.`)
+  }
+  return entry
+}
+
+/**
+ * Maps an allowlisted command to the Node executable plus a validated script.
+ * The `.cmd` shims npm installs on Windows are bypassed because Node cannot run
+ * them without a shell. `npm` itself is excluded because `npm run` uses a shell.
+ */
+export function resolveStagingCommand(
+  command: string,
+  args: string[],
+  options: { cwd?: string; nodePath?: string } = {},
+): ResolvedStagingCommand {
+  const cwd = resolve(options.cwd ?? process.cwd())
+  const nodePath = options.nodePath ?? process.execPath
+  if (!isAbsolute(nodePath) || !isFile(nodePath)) refuseCommand('the Node executable could not be resolved.')
+
+  switch (command) {
+    case 'node':
+      return { file: nodePath, args: [...args] }
+    case 'next':
+    case 'tsx':
+      return { file: nodePath, args: [packageBinEntry(join(cwd, 'node_modules', command), command), ...args] }
+    default:
+      refuseCommand(`unsupported command. Use one of: ${SUPPORTED_STAGING_COMMANDS.join(', ')}.`)
+  }
+}
+
+export function spawnStagingCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): ChildProcess {
+  const resolved = resolveStagingCommand(command, args, { cwd })
+  return spawn(resolved.file, resolved.args, {
+    cwd,
+    env,
+    stdio: 'inherit',
+    shell: false,
+  })
+}
+
 function main() {
   const cwd = process.cwd()
   const stagingPath = resolve(cwd, STAGING_FILE)
@@ -225,11 +313,10 @@ function main() {
   }
 
   const [command, ...commandArgs] = args
-  const child = spawn(command, commandArgs, {
-    cwd,
-    env: childEnv,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
+  const child = spawnStagingCommand(command, commandArgs, cwd, childEnv)
+  child.on('error', () => {
+    console.error('Refusing staging loader: the child process could not be started.')
+    process.exit(1)
   })
   child.on('exit', (code, signal) => {
     if (signal) {
