@@ -1,0 +1,46 @@
+# Example App Hosting env for writtenboard-staging ONLY.
+# Do not rename over apphosting.yaml (that file remains production writtenboard).
+# Owner copies these values into a staging App Hosting backend when one exists.
+# Paste the public Web API key before any staging build. Leave private keys unset
+# (App Hosting uses the attached service account; never commit Admin key material).
+
+runConfig:
+  cpu: 1
+  memoryMiB: 1024
+
+env:
+  - variable: NEXT_PUBLIC_FIREBASE_API_KEY
+    value: REPLACE_WITH_STAGING_WEB_API_KEY
+    availability: [BUILD, RUNTIME]
+  - variable: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+    value: writtenboard-staging.firebaseapp.com
+    availability: [BUILD, RUNTIME]
+  - variable: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+    value: writtenboard-staging
+    availability: [BUILD, RUNTIME]
+  - variable: NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+    value: writtenboard-staging.firebasestorage.app
+    availability: [BUILD, RUNTIME]
+  - variable: NEXT_PUBLIC_FIREBASE_APP_ID
+    value: 1:676552544584:web:1921658e639d260efca37d
+    availability: [BUILD, RUNTIME]
+  - variable: FIREBASE_PROJECT_ID
+    value: writtenboard-staging
+    availability: [BUILD, RUNTIME]
+  - variable: FIREBASE_STORAGE_BUCKET
+    value: writtenboard-staging.firebasestorage.app
+    availability: [BUILD, RUNTIME]
+  - variable: WRITTENBOARD_ENV
+    value: staging
+    availability: [RUNTIME]
+  # off until App Check is enabled for the staging web app and verified.
+  - variable: APP_CHECK_MODE
+    value: "off"
+    availability: [RUNTIME]
+  - variable: WRITTENBOARD_RUNTIME
+    value: app-hosting
+    availability: [RUNTIME]
+  - variable: CLEANUP_FORCE_DRY_RUN
+    value: "1"
+    availability: [RUNTIME]
+  # Owner adds ALLOWED_ORIGINS with the staging https origin after the host exists.

@@ -1,8 +1,9 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Clients never write or read media directly. Uploads use Admin-signed URLs;
-    // moderator previews use short-lived Admin-signed read URLs from the API.
+    // Clients never write or read media directly. Admin-signed URLs bypass these
+    // rules, so size, content type, and ownership are enforced when the URL is
+    // signed and again when the upload is finalized. Direct client access stays denied.
     match /pending-uploads/{uid}/{fileName} {
       allow read, write: if false;
     }

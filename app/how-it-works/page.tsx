@@ -20,9 +20,11 @@ export default async function HowItWorksPage() {
           <li className="wa-item" style={{ display: 'list-item' }}><b>We review</b> — moderators check every submission; media stays private until approved.</li>
           <li className="wa-item" style={{ display: 'list-item' }}><b>Queue</b> — approved items may enter the broadcast queue. Order and timing are not guaranteed.</li>
           <li className="wa-item" style={{ display: 'list-item' }}><b>Live</b> — Now showing / Up next on the home page reflect the real queue when something is playing.</li>
+          <li className="wa-item" style={{ display: 'list-item' }}><b>Report</b> — signed-in viewers can report a submission. Moderators review it; a report does not by itself take content off air.</li>
         </ol>
         <div className="wa-row" style={{ marginTop: 20 }}>
           <Link href={user ? '/submit' : '/auth'} className="wa-btn wa-btn-primary">Submit yours</Link>
+          <Link href="/report" className="wa-btn">Report content</Link>
           <Link href="/guidelines" className="wa-btn">Community Guidelines</Link>
         </div>
       </main>

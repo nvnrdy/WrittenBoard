@@ -77,6 +77,7 @@ export function SiteNav({ signedIn, isStaff, variant = 'app' }: Props) {
           <>
             <Link href="/" className="sn-action">Home</Link>
             <Link href="/submit" className="sn-action">Submit Content</Link>
+            <Link href="/report" className="sn-action">Report</Link>
             {isStaff && <Link href="/admin" className="sn-action">Admin</Link>}
             <Link href="/profile" className="sn-action">Profile</Link>
             <button type="button" className="sn-action" onClick={handleSignOut}>Sign Out</button>
@@ -125,6 +126,7 @@ export function SiteNav({ signedIn, isStaff, variant = 'app' }: Props) {
           >
             <Link href="/" role="menuitem" onClick={closeMenu}>Home</Link>
             <Link href="/submit" role="menuitem" onClick={closeMenu}>Submit Content</Link>
+            <Link href="/report" role="menuitem" onClick={closeMenu}>Report</Link>
             <Link href="/profile" role="menuitem" onClick={closeMenu}>Profile</Link>
             {isStaff && <Link href="/admin" role="menuitem" onClick={closeMenu}>Admin</Link>}
             <div className="sn-panel-sep" aria-hidden="true" />

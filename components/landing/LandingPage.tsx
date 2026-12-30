@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { SiteNav } from '@/components/nav/SiteNav'
+import { publicReportHref } from '@/lib/reports/links'
 import './landing.css'
 
 type Props = {
@@ -8,6 +9,7 @@ type Props = {
   youtubeChannelUrl?: string
   nowShowing?: string
   upNext?: string
+  onAirSubmissionId?: string | null
   signedIn?: boolean
   isStaff?: boolean
 }
@@ -46,7 +48,7 @@ function safeChannelUrl(url?: string) {
   }
 }
 
-export default function LandingPage({ liveId, youtubeChannelUrl, nowShowing, upNext, signedIn, isStaff }: Props) {
+export default function LandingPage({ liveId, youtubeChannelUrl, nowShowing, upNext, onAirSubmissionId, signedIn, isStaff }: Props) {
   const id = validLiveId(liveId)
   const channelUrl = safeChannelUrl(youtubeChannelUrl)
   const youtubeHref = channelUrl || (id ? `https://www.youtube.com/watch?v=${id}` : null)
@@ -135,6 +137,15 @@ export default function LandingPage({ liveId, youtubeChannelUrl, nowShowing, upN
               <div className="wb-label">UP NEXT</div>
               <div className="wb-status-text">{next}</div>
             </div>
+            <div className="wb-status-card">
+              <div className="wb-label">REPORT</div>
+              <Link className="wb-report" href={publicReportHref(!!signedIn, onAirSubmissionId)}>
+                {signedIn ? 'Report content' : 'Sign in to report content'}
+              </Link>
+              <p className="wb-report-note">
+                Reports are reviewed by moderators. We do not confirm whether a submission exists, and reports are not shown on your profile.
+              </p>
+            </div>
           </section>
         </div>
 
@@ -176,6 +187,7 @@ export default function LandingPage({ liveId, youtubeChannelUrl, nowShowing, upN
           <Link href="/guidelines">Community Guidelines</Link>
           <Link href="/copyright">Copyright</Link>
           <Link href="/contact">Contact</Link>
+          <Link href="/report">Report content</Link>
         </nav>
         <span>© 2026 WrittenBoard</span>
       </footer>

@@ -7,10 +7,12 @@ out/
 .env
 .env.*
 !.env.example
+!.env.staging.example
 .env.local
 .env.development.local
 .env.test.local
 .env.production.local
+.env.staging
 
 .firebase/
 firebase-debug.log

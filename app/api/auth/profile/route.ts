@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
 import { requireUser } from '@/lib/firebase/server-auth'
+import { guardUserRequest } from '@/lib/firebase/request-guards'
 import { ensureProfileWithPublicUsername } from '@/lib/auth/claim-username'
 
 export const runtime = 'nodejs'
 
 export async function POST(req: Request) {
   try {
+    await guardUserRequest(req)
     const user = await requireUser(req)
     const result = await ensureProfileWithPublicUsername({
       uid: user.uid,

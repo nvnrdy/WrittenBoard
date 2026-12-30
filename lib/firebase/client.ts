@@ -1,6 +1,7 @@
 'use client'
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
-import { getAuth, type Auth } from 'firebase/auth'
+import { connectAuthEmulator, getAuth, onAuthStateChanged, type Auth } from 'firebase/auth'
+import { authEmulatorUrl } from '@/lib/firebase/emulator-gate'
 
 const config = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -26,6 +27,26 @@ export function firebaseClient() {
         storageBucket: config.storageBucket,
         appId: config.appId,
       })
-  cached = { app, auth: getAuth(app) }
+  const auth = getAuth(app)
+  const emulator = authEmulatorUrl({
+    projectId: config.projectId,
+    host: process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST,
+    enabled: process.env.NEXT_PUBLIC_WRITTENBOARD_AUTH_EMULATOR,
+  })
+  if (emulator && typeof window !== 'undefined') {
+    connectAuthEmulator(auth, emulator, { disableWarnings: true })
+  }
+  cached = { app, auth }
   return cached
+}
+
+/** Resolves after persisted auth state is known, including a signed-out result. */
+export function firebaseAuthReady(): Promise<Auth> {
+  const { auth } = firebaseClient()
+  return new Promise((resolve) => {
+    const stop = onAuthStateChanged(auth, () => {
+      stop()
+      resolve(auth)
+    })
+  })
 }

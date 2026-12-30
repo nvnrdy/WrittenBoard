@@ -1,5 +1,8 @@
 {
   "projects": {
-    "default": "writtenboard"
+    "default": "demo-writtenboard",
+    "demo": "demo-writtenboard",
+    "staging": "writtenboard-staging",
+    "production": "writtenboard"
   }
 }

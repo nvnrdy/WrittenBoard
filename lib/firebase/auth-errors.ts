@@ -4,26 +4,50 @@ type AuthLikeError = {
   code?: string
   message?: string
   name?: string
+  customData?: unknown
 }
 
 export function getFirebaseAuthCode(err: unknown): string {
   if (typeof err !== 'object' || !err) return ''
   const code = (err as AuthLikeError).code
-  return typeof code === 'string' ? code : ''
+  if (typeof code === 'string' && code) return code
+  // Some FirebaseError builds expose the code only inside the message text.
+  const message = safeErrorMessage(err)
+  const match = message.match(/\b(auth\/[a-z0-9-]+)\b/i)
+  return match ? match[1] : ''
+}
+
+function safeErrorMessage(err: unknown): string {
+  if (typeof err !== 'object' || !err) {
+    return err instanceof Error ? err.message.slice(0, 240) : ''
+  }
+  const direct = (err as AuthLikeError).message
+  if (typeof direct === 'string' && direct.trim()) {
+    return redactAuthLog(direct).slice(0, 240)
+  }
+  if (err instanceof Error && err.message) {
+    return redactAuthLog(err.message).slice(0, 240)
+  }
+  return ''
+}
+
+/** Drop accidental credential-looking fragments from a log line. */
+function redactAuthLog(text: string): string {
+  return text
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\bid_token=[^&\s]+/gi, 'id_token=[redacted]')
+    .replace(/\baccess_token=[^&\s]+/gi, 'access_token=[redacted]')
+    .replace(/\bapiKey=[^&\s]+/gi, 'apiKey=[redacted]')
 }
 
 /** Dev-only console detail: Firebase code + short message, no credentials. */
 export function logAuthError(context: string, err: unknown) {
   if (process.env.NODE_ENV === 'production') return
-  const code = getFirebaseAuthCode(err)
-  const message =
-    typeof err === 'object' && err && 'message' in err && typeof (err as AuthLikeError).message === 'string'
-      ? String((err as AuthLikeError).message).slice(0, 240)
-      : err instanceof Error
-        ? err.message.slice(0, 240)
-        : 'unknown'
+  const code = getFirebaseAuthCode(err) || '(none)'
+  const message = safeErrorMessage(err) || 'unknown'
+  // Log a single string: Firebase AuthError objects often print as "{}" in DevTools.
   // eslint-disable-next-line no-console
-  console.error(`[auth] ${context}`, { code: code || '(none)', message })
+  console.error(`[auth] ${context} code=${code} message=${message}`)
 }
 
 export function userAuthMessage(kind: 'email' | 'google', err: unknown): string {
