@@ -81,13 +81,17 @@ Rejected or revoked deletes use the same canonical path. A stored `storagePath` 
 
 ## Storage CORS
 
-Browser uploads to the signed URL are cross-origin. CORS is a bucket setting, not part of `firebase deploy` for Storage rules. `storage.cors.json` allows PUT from the production origins and local loopback, including the header `x-goog-content-length-range`.
+Browser uploads to the signed URL are cross-origin. CORS is a bucket setting, not part of `firebase deploy` for Storage rules.
 
-Apply it to a **staging** bucket before testing uploads there. Do not point this at production from a task workspace:
+`storage.cors.staging.json` is the staging file. It allows PUT from `http://localhost:3000` and `http://127.0.0.1:3000` only, including the header `x-goog-content-length-range`. Apply that file to the staging bucket before testing uploads there. Do not apply `storage.cors.json` to the staging bucket.
 
 ```bash
-gsutil cors set storage.cors.json gs://<staging-bucket>
+gsutil cors set storage.cors.staging.json gs://writtenboard-staging.firebasestorage.app
 ```
+
+Phase 2 recorded that the deployed staging CORS policy matched `storage.cors.staging.json`. The exact historical apply command is not independently established. See [phase-2-staging-verification.md](phase-2-staging-verification.md).
+
+`storage.cors.json` is the separate production-oriented file. It allows the production origins and local loopback. Keep production CORS configuration separate. Do not point a production CORS apply at staging, and do not apply either file from a task workspace.
 
 Loopback origins are for local development. Remove them on a public bucket if that bucket should not accept browser uploads from localhost.
 
@@ -111,8 +115,8 @@ Loopback origins are for local development. Remove them on a public bucket if th
 
 [docs/release-readiness.md](release-readiness.md) keeps the recommendation at **NO-GO** until an owner closes these outside a task workspace. The local lifecycle run does not do them.
 
-- Staging: deploy rules, indexes, and Storage rules with an explicit `--project`, then `gsutil cors set storage.cors.json gs://<staging-bucket>`. Real V4 signing needs that project's service-account private key. The demo emulator-loopback receiver is not that proof.
-- App Check: leave `APP_CHECK_MODE=off` until a real submit, report, and sign-in succeed with the site key, then set `enforce`.
+- Staging: Phase 2 recorded deployed rules, indexes, Storage rules, loopback CORS, and signed-upload checks in [phase-2-staging-verification.md](phase-2-staging-verification.md). Future staging CORS apply uses `gsutil cors set storage.cors.staging.json gs://writtenboard-staging.firebasestorage.app`. The demo emulator-loopback receiver is not that proof. Exact image upload object verification was not completed. App Check, IAM least-privilege, Storage ACL/UBLA/PAP, and session hardening remain open.
+- App Check: leave `APP_CHECK_MODE=off` until a real submit, report, and sign-in succeed with the site key, then set `enforce`. Enforcement remains pending.
 - Cleanup: keep `config/cleanup-scheduler.example.json` paused, on `<staging-project>`, with `dryRun=1`. Do not apply it from a task workspace.
 - Backups, monitoring, and budget alerts are owner operations. This repository does not create them.
 - Legal pages stay drafts until counsel review.

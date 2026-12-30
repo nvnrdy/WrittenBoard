@@ -14,6 +14,18 @@ WrittenBoard airs moderated queue items with the broadcast worker (`workers/broa
 
 `BROADCAST_MODE` defaults to `dry-run`. Any value other than `dry-run`, `record`, `rtmp` or `obs` stops the worker at startup.
 
+## Staging worker launchers
+
+Staging uses dedicated launchers. They load private `.env.staging`, refuse every project except `writtenboard-staging`, and never read `.env.local`. They do not change production safeguards. `npm run worker:dev` remains the emulator or generic staging entrypoint and still refuses production.
+
+| Mode | Staging command | What it does |
+|------|-----------------|--------------|
+| `record` | `npm run staging:worker:record` | Forces record mode and writes a local `.flv`. Refuses YouTube, RTMP, and OBS settings. |
+| `obs` | Set `OBS_WEBSOCKET_PASSWORD` in the operator shell, then `npm run staging:worker:obs` | Forces OBS mode against `ws://127.0.0.1:4455`. Clears stream key and RTMP URL. The worker still refuses to start or claim while OBS streaming or recording is active, and it never starts either output. Staging `obs` mode is not authorization to livestream. |
+| `rtmp` | Set `YOUTUBE_STREAM_KEY` in the operator shell, then `npm run staging:worker:rtmp` | Forces RTMP mode with `WRITTENBOARD_CONFIRM_PRODUCTION=worker-rtmp`. Confirm YouTube Studio privacy is private or unlisted before launching. This is an owner-operated private path, not a public launch. |
+
+Earlier worker playback and private RTMP verification are distinct from Phase 2.6B. Phase 2.6B did not retest staging approval-to-broadcast delivery. See [phase-2-staging-verification.md](phase-2-staging-verification.md).
+
 `record`, `rtmp` and `obs` need **ffmpeg 5.1 or newer, built with the drawtext filter** (standard Windows/macOS/Linux builds include it), plus a readable font (`BROADCAST_FONT_FILE`). The worker checks both at startup. Set `FFMPEG_PATH` if ffmpeg is not on `PATH`. In `obs` mode, ffmpeg prepares local files for OBS. It does not stream.
 
 The worker reads its settings from the process environment only. It does **not** load `.env.local`, so export variables in the shell or container that runs it. It also needs Firebase Admin access to Firestore and Storage (Application Default Credentials or the `FIREBASE_*` variables in `.env.example`). Client Storage rules deny all access; the worker does not use those rules. Browser uploads are a separate signed-URL path described in [docs/cleanup-and-trust.md](cleanup-and-trust.md).

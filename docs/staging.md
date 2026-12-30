@@ -1,6 +1,6 @@
 # Staging Firebase project (`writtenboard-staging`)
 
-Local preparation only. This document does not authorize deploy, CORS apply, uploads, or production access.
+Staging isolation and operator procedures. This document does not authorize production access, production deployment, or a public launch. Phase 2 staging verification is recorded in [phase-2-staging-verification.md](phase-2-staging-verification.md).
 
 ## Project identity
 
@@ -42,20 +42,23 @@ Isolation: the loader clears known Firebase/credential keys from the parent envi
 - Default Firebase CLI project is **demo**, not staging or production.
 - Any real deploy must pass `--project writtenboard-staging` or `--project staging` explicitly.
 - Runtime classification: non-`writtenboard` + no emulator hosts → `staging`; worker/cleanup also require `WRITTENBOARD_ENV=staging`.
-- `npm run admin:bootstrap` refuses every project except production `writtenboard`. Never use it for staging. The Firebase Console cannot edit custom claims. Use `npm run staging:manage-admin` for administrator claims (see [Staging administrator test account](#staging-administrator-test-account)) and `npm run staging:grant-moderator` for moderator claims.
+- `npm run admin:bootstrap` refuses every project except production `writtenboard`. Never use it for staging. The Firebase Console cannot edit custom claims. Use `npm run staging:manage-admin` for administrator claims (see [Staging administrator test account](#staging-administrator-test-account)) and `npm run staging:grant-moderator` for moderator claims (see [Staging moderator grant](#staging-moderator-grant)).
 - `APP_CHECK_MODE` stays `off` in the staging templates until a site key is verified.
 - `CLEANUP_FORCE_DRY_RUN=1` in the staging App Hosting example; no confirm flags or private keys in yaml.
 - Production `apphosting.yaml` is unchanged.
 
-## Owner actions (not done in this workspace)
+## Owner procedure
+
+Phase 2 recorded deployed staging rules, seven indexes, Storage rules, loopback CORS, signed upload, and moderator preview. Those historical results are in [phase-2-staging-verification.md](phase-2-staging-verification.md). App Check stays `off` until a site key is verified. This workspace still does not deploy, apply CORS, or access production.
 
 1. Create `.env.staging` from `.env.staging.example` (not `.env.local`); paste the public Web API key.
 2. Enable Auth providers: **Email/Password** and **Google**. Add Auth authorized domains for the staging host (and localhost if needed).
 3. Create Firestore `(default)` if missing. Deploy rules/indexes/storage with an explicit project:
    `firebase deploy --only firestore:rules,firestore:indexes,storage --project writtenboard-staging`
-4. Extend CORS for the staging browser origin, then apply to the staging bucket only:
-   `gsutil cors set storage.cors.json gs://writtenboard-staging.firebasestorage.app`
-5. Set `ALLOWED_ORIGINS` in `.env.staging` to the staging https origin.
+4. Apply the staging CORS file to the staging bucket only. Do not apply `storage.cors.json` there:
+   `gsutil cors set storage.cors.staging.json gs://writtenboard-staging.firebasestorage.app`
+   The committed staging policy allows `http://localhost:3000` and `http://127.0.0.1:3000` only. Add a hosted staging origin only after that origin exists and the file is updated. Keep production CORS in `storage.cors.json`.
+5. Set `ALLOWED_ORIGINS` in `.env.staging` to the staging browser origin.
 6. Sign in a dedicated visitor test account, grant `admin` with `npm run staging:manage-admin` (see below), then sign in again.
 7. Provide Admin access via ADC or a key kept outside git (do not create keys from a task workspace).
 8. Only then: real signed upload / moderator preview tests. Leave App Check `off` until sign-in, submit, and report succeed with a site key.
@@ -66,7 +69,7 @@ Isolation: the loader clears known Firebase/credential keys from the parent envi
 
 **Do not use `npm run admin:bootstrap` or `scripts/bootstrap-admin.ts` for staging.** That command is production-only, loads `.env.local`, and refuses every project except `writtenboard`.
 
-This procedure was validated locally with mocked Firebase adapters and dummy child processes. That validation included no live Firebase, gcloud, or ADC calls.
+This procedure was first validated locally with mocked Firebase adapters and dummy child processes. That local validation included no live Firebase, gcloud, or ADC calls. Later operator-reported staging tests successfully promoted and revoked administrator access. The existing permanent administrator remains preserved. See [phase-2-staging-verification.md](phase-2-staging-verification.md).
 
 Authorization comes only from verified custom claims. `admin === true` also exempts the account from submission and upload-preparation quotas. `profiles.role` is a descriptive copy and grants nothing.
 
@@ -211,6 +214,34 @@ After every grant or revoke the test account must sign in again. Existing tokens
 ### Concurrency limits
 
 Auth and Firestore share no transaction, and `setCustomUserClaims` replaces the whole claim set. The utility re-reads state before writing, updates the profile in a transaction, and verifies the result, but another writer can still interleave. A claim written by another tool between the read and the write can be lost, and two overlapping runs can leave the profile out of step with the claims. Run one change at a time, do not run `staging:grant-moderator` on the same account concurrently, and inspect afterwards. A timed-out write may have been applied, so inspect before retrying.
+
+## Staging moderator grant
+
+`scripts/staging-grant-moderator.ts` grants the `moderator` custom claim and updates the profile role for one existing Auth user on `writtenboard-staging`. It does not grant `admin: true`. It preserves other existing custom claims. It never loads `.env.local`.
+
+Default is dry-run. A dry run reads Auth and Firestore and prints the planned change. It does not write claims or the profile.
+
+A live write needs `--apply` and either `--yes` or `WRITTENBOARD_CONFIRM_STAGING_MODERATOR=YES`. After reviewing the printed account, sign out and sign in again so the ID token picks up the new claim.
+
+Dry run:
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-grant-moderator.ts --uid <UID>
+```
+
+Confirmed grant:
+
+```bash
+node node_modules/tsx/dist/cli.mjs scripts/with-staging-env.ts tsx scripts/staging-grant-moderator.ts --uid <UID> --apply --yes
+```
+
+`npm run staging:grant-moderator` is the package-script form. Prefer the direct Node form above for `--apply`, for the same Windows `npm.cmd` and shell argument reasons documented under administrator confirmation. Enter only the documented flags and a plain UID. The grant utility prints the account email to the operator terminal. Do not paste that output into git, tickets, or this repository.
+
+Do not use `scripts/bootstrap-admin.ts` for staging.
+
+## Staging worker launchers
+
+Use the staging launchers in [broadcast-ops.md](broadcast-ops.md#staging-worker-launchers). `npm run staging:worker:record` writes a local `.flv`. `npm run staging:worker:obs` drives local OBS and does not authorize a livestream. `npm run staging:worker:rtmp` is a private or unlisted owner-operated path. Phase 2.6B did not retest approval-to-broadcast delivery.
 
 ## Local CLI reminder
 

@@ -21,11 +21,11 @@
 ## Still required before public launch
 - Read `docs/release-readiness.md`. The current recommendation is a provisional NO-GO for production deploy, public launch, and any livestream. Task 014 accepted the independent review of HEAD `fdd13fb2f3ac8a210151a38e915b59f9e9aa75de`. Production stays NO-GO until the gates in that file are closed.
 - Install dependencies and commit the lockfile in CI.
-- Deploy rules/indexes to a separate staging Firebase project and run end-to-end tests there.
+- Phase 2 recorded staging rules, indexes, Storage rules, loopback CORS, signed upload, moderator preview, and live security matrices in `docs/phase-2-staging-verification.md`. Remaining staging and launch gates stay open.
 - Install ffmpeg and verify RTMP mode against an unlisted stream (see `docs/broadcast-ops.md`).
 - Schedule and verify media cleanup on live data (`docs/cleanup-and-trust.md`).
 - Enable App Check, set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY`, then set `APP_CHECK_MODE=enforce`.
-- Apply `storage.cors.json` to the staging bucket before browser signed uploads (rules deploy does not set CORS).
+- Apply `storage.cors.staging.json` to the staging bucket before browser signed uploads (rules deploy does not set CORS). Keep `storage.cors.json` for production origins.
 - Confirm Storage bucket env matches `*.firebasestorage.app` from SDK config.
 - Legal pages remain drafts until counsel review.
 - Configure App Check, budget alerts, and incident response. Backup and recovery steps are documented in `docs/broadcast-ops.md` and have not been executed against production. Committed App Hosting config forces cleanup dry-run (`CLEANUP_FORCE_DRY_RUN=1`).

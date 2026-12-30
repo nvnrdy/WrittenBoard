@@ -22,11 +22,11 @@ Firebase-native Next.js app for moderated community submissions and livestream q
 - Clients cannot write Firestore business data. Reads are limited to the owner (profile and that user's submissions) or a moderator/admin custom claim (review collections). `system`, `nicknames`, and `rate_limits` are server-only.
 - Storage rules deny every client read and write. Admin-signed URLs bypass those rules, so the signer pins `Content-Type` and an exact `x-goog-content-length-range`. Finalization checks the owner path, byte length, and file signature before copying the object to `submissions/{id}/original`.
 - Moderator previews sign only that canonical object, and the URL forces an image or video response type.
-- Apply `storage.cors.json` to a staging bucket before browser uploads. `firebase deploy` of Storage rules does not set CORS. See [docs/cleanup-and-trust.md](docs/cleanup-and-trust.md).
+- Apply `storage.cors.staging.json` to the staging bucket before browser uploads. Keep `storage.cors.json` for production origins. `firebase deploy` of Storage rules does not set CORS. See [docs/cleanup-and-trust.md](docs/cleanup-and-trust.md).
 - API routes verify Firebase ID tokens or the HttpOnly `__session` cookie. Cookie-authenticated calls must send an allowlisted `Origin`. Staff actions require custom claims.
 - App Check is optional until `APP_CHECK_MODE=enforce`. The default is `off`. Public launch should turn enforcement on after the reCAPTCHA site key is set.
 - Sign-out clears the cookie and revokes refresh tokens.
-- Daily submission caps (3), upload-prepare caps (10), and report caps use Firestore transactions.
+- Daily submission caps (3), upload-prepare caps (10), and report caps use Firestore transactions. A verified `admin === true` custom claim is exempt from the submission and upload-preparation caps. `profiles.role` does not grant that exemption. Report caps are unchanged.
 
 ## Revoking content (takedown)
 
@@ -68,7 +68,7 @@ BROADCAST_MODE=rtmp YOUTUBE_STREAM_KEY=... npm run worker:dev
 BROADCAST_MODE=obs OBS_WEBSOCKET_PASSWORD=... npm run worker:dev
 ```
 
-The default mode is `dry-run`. The worker reads the process environment only (not `.env.local`). It checks the project and emulator hosts before importing Firebase Admin. Production needs `WRITTENBOARD_CONFIRM_PRODUCTION=worker` (`worker-rtmp` for `rtmp`). A staging project needs `WRITTENBOARD_ENV=staging`. `demo-writtenboard` is allowed only with all three emulator hosts on loopback, and never with `rtmp`. `record`, `rtmp` and `obs` need ffmpeg with drawtext.
+The default mode is `dry-run`. The worker reads the process environment only (not `.env.local`). It checks the project and emulator hosts before importing Firebase Admin. Production needs `WRITTENBOARD_CONFIRM_PRODUCTION=worker` (`worker-rtmp` for `rtmp`). A staging project needs `WRITTENBOARD_ENV=staging`. Staging launchers are `npm run staging:worker:record`, `npm run staging:worker:obs`, and `npm run staging:worker:rtmp`. Staging `obs` mode is not authorization to livestream. `demo-writtenboard` is allowed only with all three emulator hosts on loopback, and never with `rtmp`. `record`, `rtmp` and `obs` need ffmpeg with drawtext. See [docs/broadcast-ops.md](docs/broadcast-ops.md) and [docs/staging.md](docs/staging.md).
 
 `obs` mode needs OBS Studio 28+ on the same machine, with the WebSocket server on port 4455 with authentication, and the `WB Holding` / `WB Content` scenes and `WB …` sources already created. Streaming and recording in OBS must be off: the worker refuses to start or claim while either is active, and it never starts a stream or a recording. `YOUTUBE_STREAM_KEY` and `BROADCAST_RTMP_URL` must be unset. Completed items are recorded as `played_obs` only after Holding is restored, never as `broadcast`. The worker stops (exit code 1) if OBS disconnects, if Holding cannot be confirmed, or if streaming or recording turns on. It does not reconnect. Staged media is kept when Holding cannot be restored and is removed on the next start. Shutdown restores Holding when OBS is still connected, then releases the lease.
 
@@ -95,10 +95,11 @@ One worker runs at a time (Firestore lease, others wait as standby). Revoke, Ski
 - [Cleanup, App Check, storage trust](docs/cleanup-and-trust.md)
 - [Auth domain branding](docs/auth-domain-branding.md)
 - [Staging project](docs/staging.md)
+- [Phase 2 staging verification](docs/phase-2-staging-verification.md)
 
 ## Release readiness
 
-[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, the task 014 review verdict, and the round 2 consolidated validation. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign that review. Claude accepted `2bdaec3197fe804ad5e2d34940d97ce4b5efda5f`..`a419533a0047cc898475b6989961a668aa961305` with no Critical, High, Medium, or safety-critical defects. That acceptance is not a production release. CI remains Node 22; this workspace still has no Node 22 binary. The env-001 matrix in the release record is the current gate status.
+[docs/release-readiness.md](docs/release-readiness.md) records the eight mission statuses, commit IDs, the local command log, open blockers, the task 014 review verdict, and the round 2 consolidated validation. Provisional recommendation: **NO-GO** for production deploy, public launch, and any livestream. This repository does not assign that review. Claude accepted `2bdaec3197fe804ad5e2d34940d97ce4b5efda5f`..`a419533a0047cc898475b6989961a668aa961305` with no Critical, High, Medium, or safety-critical defects. That acceptance is not a production release. CI remains Node 22; this workspace still has no Node 22 binary. The env-001 matrix in the release record is historical gate evidence from 2026-11-08. Later staging verification is recorded in [docs/phase-2-staging-verification.md](docs/phase-2-staging-verification.md). Production remains **NO-GO**.
 
 `scripts/poll-rollout.ps1` contacts production App Hosting and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=rollout-poll`. `scripts/schedule-cleanup.example.sh` sends `dryRun=1` and exits unless `WRITTENBOARD_CONFIRM_PRODUCTION=cleanup`. Leave that variable empty here.
 
@@ -119,20 +120,20 @@ That command uses the Auth, Firestore, and Storage emulators on `demo-writtenboa
 
 ## Staging checklist
 - Project `writtenboard-staging` alias and templates: [docs/staging.md](docs/staging.md), `.env.staging.example`, `apphosting.staging.example.yaml`, `npm run dev:staging`. Use private `.env.staging` — never copy over `.env.local`. Default Firebase project stays `demo-writtenboard`; production `apphosting.yaml` is unchanged.
-- [ ] `package-lock.json` committed after `npm install`
+- [x] `package-lock.json` committed after `npm install`
 - [ ] type-check, lint, unit tests, production build pass
 - [ ] App Hosting has `NEXT_PUBLIC_FIREBASE_*` at **BUILD** time (`apphosting.yaml`)
-- [ ] Firestore `(default)` exists; rules/indexes/storage deployed
+- [x] Firestore `(default)` exists; rules/indexes/storage deployed on `writtenboard-staging` (Phase 2; see [docs/phase-2-staging-verification.md](docs/phase-2-staging-verification.md))
 - [ ] Storage bucket env matches `*.firebasestorage.app` from SDK config
-- [ ] `storage.cors.json` applied to the staging bucket (`Content-Type` and `x-goog-content-length-range`)
-- [ ] Signed upload + moderator preview verified with real Storage
+- [x] Staging CORS policy matched `storage.cors.staging.json` (`http://localhost:3000` and `http://127.0.0.1:3000` only). Future staging apply uses that file, not `storage.cors.json`
+- [x] Signed upload + moderator preview verified with real Storage (Phase 2). Exact image upload object verification was not completed
 - [ ] `APP_CHECK_MODE=enforce` after the App Check site key is live
 - [ ] Revoke from `/admin` verified in staging for a queued, a playing and an already-aired item (off air, never re-queued, media purged)
 - [ ] Report form at `/report` and moderator resolve/dismiss verified on staging
 - [ ] Local `scripts/emulator-e2e-lifecycle.ps1` passed against demo emulators (no production project)
 - [ ] Dry-run worker drains an approved text item
 - [ ] Record-mode `.flv` shows text, image and video items correctly
-- [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`
+- [ ] `obs` mode or RTMP path followed per `docs/broadcast-ops.md`. Earlier worker playback and private RTMP checks are distinct from Phase 2.6B. Approval-to-broadcast delivery was not retested in Phase 2.6B. Staging `obs` mode is not authorization to livestream
 - [ ] `GET /api/health` is `ok` on the staging host and `npm run ops:preflight` passes
 - [ ] Cleanup dry-run (`CLEANUP_FORCE_DRY_RUN=1`) checked before any live schedule (`docs/cleanup-and-trust.md`)
 - [ ] Backup and recovery steps read (`docs/broadcast-ops.md`); production backup not taken from a task workspace
